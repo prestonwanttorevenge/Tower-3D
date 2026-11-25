@@ -64,12 +64,20 @@ const BLOCK_HEIGHT = 22;
 const SWING_BOUND = 195;
 const BASE_TOLERANCE = 7.5;
 
+const GOOGLE_BLOCK_HUES = [214, 142, 45, 6, 194, 240];
+
 function getBlockColor(index: number): { hue: number; saturation: number; lightness: number } {
-  const hue = (98 - index * 7.2 + 720) % 360;
+  const step = Math.floor(index / 3);
+  const hueA = GOOGLE_BLOCK_HUES[step % GOOGLE_BLOCK_HUES.length];
+  const hueB = GOOGLE_BLOCK_HUES[(step + 1) % GOOGLE_BLOCK_HUES.length];
+  const t = (index % 3) / 3;
+  // Shortest circular interpolation between vibrant Google Music Lab hues
+  const diff = ((hueB - hueA + 540) % 360) - 180;
+  const hue = (hueA + diff * t + 360) % 360;
   return {
     hue,
-    saturation: 60,
-    lightness: 65,
+    saturation: 66,
+    lightness: 59,
   };
 }
 
@@ -196,7 +204,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       ? { hue: 44, saturation: 92, lightness: 58 }
       : getBlockColor(nextIndex);
     const baseSpeed = 225 + Math.min(nextIndex * 6.5, 255);
-    const speed = traits.isGolden ? Math.round(baseSpeed * 1.15) : baseSpeed;
+    const speed = traits.isGolden ? Math.round(baseSpeed * 1.2) : baseSpeed;
 
     movingRef.current = {
       x: axis === 'x' ? startSign * SWING_BOUND : topBlock.x,
@@ -269,6 +277,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         ? (DANANG_LANDMARKS.find((lm) => lm.floor === nextIndex) ?? null)
         : null;
     const wasOffCenter = !isNaturalPerfect && !canAutoCorrect;
+    const overlapRatio = Math.max(0, Math.min(1, overlap / currentDim));
     const willUseStoneShield = wasOffCenter && eventStateRef.current.stoneShieldCharges > 0;
 
     let newX = prev.x;
@@ -312,29 +321,27 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
               ? '#38BDF8'
               : '#FFFFFF',
       });
-    } else if (willUseStoneShield) {
-      comboRef.current = 0;
-      newX = prev.x;
-      newZ = prev.z;
-      newWidth = prev.width;
-      newDepth = prev.depth;
-      ripplesRef.current.push({
-        x: newX,
-        z: newZ,
-        yIndex: nextIndex,
-        width: newWidth,
-        depth: newDepth,
-        progress: 0,
-        color: '#F59E0B',
-      });
     } else {
       comboRef.current = 0;
+      const effectiveDelta = willUseStoneShield ? delta * 0.5 : delta;
+      const effectiveOverlap = currentDim - Math.abs(effectiveDelta);
+      if (willUseStoneShield) {
+        ripplesRef.current.push({
+          x: prev.x,
+          z: prev.z,
+          yIndex: nextIndex,
+          width: prev.width,
+          depth: prev.depth,
+          progress: 0,
+          color: '#D97706',
+        });
+      }
       if (axis === 'x') {
-        newWidth = overlap;
-        newX = prev.x + delta / 2;
-        const cutWidth = prev.width - overlap;
-        const cutSign = Math.sign(delta);
-        const cutX = newX + cutSign * (overlap / 2 + cutWidth / 2);
+        newWidth = effectiveOverlap;
+        newX = prev.x + effectiveDelta / 2;
+        const cutWidth = prev.width - effectiveOverlap;
+        const cutSign = Math.sign(effectiveDelta);
+        const cutX = newX + cutSign * (effectiveOverlap / 2 + cutWidth / 2);
         fallingRef.current.push({
           x: cutX,
           z: newZ,
@@ -352,11 +359,11 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
           lightness: moving.lightness,
         });
       } else {
-        newDepth = overlap;
-        newZ = prev.z + delta / 2;
-        const cutDepth = prev.depth - overlap;
-        const cutSign = Math.sign(delta);
-        const cutZ = newZ + cutSign * (overlap / 2 + cutDepth / 2);
+        newDepth = effectiveOverlap;
+        newZ = prev.z + effectiveDelta / 2;
+        const cutDepth = prev.depth - effectiveOverlap;
+        const cutSign = Math.sign(effectiveDelta);
+        const cutZ = newZ + cutSign * (effectiveOverlap / 2 + cutDepth / 2);
         fallingRef.current.push({
           x: newX,
           z: cutZ,
@@ -381,6 +388,8 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       floor: nextIndex,
       isPerfect,
       wasOffCenter,
+      overlapRatio: isPerfect ? 1 : overlapRatio,
+      isIncognito: incognitoRef.current,
       comboStreak: comboRef.current,
       blockTraits: {
         isGolden: Boolean(moving.isGolden),
@@ -410,8 +419,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       else basePoints = 3;
     }
     const totalPoints =
-      basePoints * (incognitoRef.current ? 2 : 1) * eventSummary.scoreMultiplier +
-      eventSummary.bonusPoints;
+      Math.round(basePoints * eventSummary.scoreMultiplier) + eventSummary.bonusPoints;
 
     const placedBlock: TowerBlock = {
       index: nextIndex,
@@ -437,12 +445,12 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
     const milestoneColor = reachedLandmark ? reachedLandmark.accentHex : '#F59E0B';
 
     const eventTags: string[] = [];
-    if (eventSummary.completedDevfest) eventTags.push('DEVFEST! +10');
+    if (eventSummary.completedDevfest) eventTags.push('DEVFEST +6');
     else if (eventSummary.collectedLetter) eventTags.push(`+${eventSummary.collectedLetter}`);
-    if (eventSummary.triggeredFever) eventTags.push('GOLD +5 · FEVER 2x');
-    else if (eventSummary.hitGoldenBlock) eventTags.push('GOLD +5');
-    if (eventSummary.completedStorm) eventTags.push('STORM +8');
-    if (eventSummary.usedStoneShield) eventTags.push('SHIELD');
+    if (eventSummary.triggeredFever) eventTags.push('GOLD +3 · 1.5x');
+    else if (eventSummary.hitGoldenBlock) eventTags.push('GOLD +2');
+    if (eventSummary.completedStorm) eventTags.push('STORM +4');
+    if (eventSummary.usedStoneShield) eventTags.push('GUARD -50%');
     if (eventSummary.triggeredAnchor) eventTags.push('ANCHOR');
     if (eventSummary.beatBonus > 0) eventTags.push(`♪ BEAT +${eventSummary.beatBonus}`);
 
@@ -855,14 +863,29 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       ctx.fillStyle = `hsl(${hue}, ${sat}%, ${Math.max(20, light - 16)}%)`;
       ctx.fill();
 
+      // Tactile dark-ink outer silhouette + top specular edge highlight
       ctx.strokeStyle = isGolden
-        ? 'rgba(251, 191, 36, 0.95)'
+        ? '#D97706'
         : isAnchored
-          ? 'rgba(20, 184, 166, 0.85)'
+          ? '#0D9488'
           : highlightAutoCorrect
-            ? 'rgba(66, 133, 244, 0.7)'
-            : 'rgba(255, 255, 255, 0.22)';
-      ctx.lineWidth = isGolden ? 1.8 : isAnchored || highlightAutoCorrect ? 1.5 : 0.8;
+            ? '#1A73E8'
+            : 'rgba(32, 33, 36, 0.24)';
+      ctx.lineWidth = isGolden || isAnchored || highlightAutoCorrect ? 1.6 : 1;
+      ctx.beginPath();
+      ctx.moveTo(tBack.x, tBack.y);
+      ctx.lineTo(tRight.x, tRight.y);
+      ctx.lineTo(bRight.x, bRight.y);
+      ctx.lineTo(bFront.x, bFront.y);
+      ctx.lineTo(bLeft.x, bLeft.y);
+      ctx.lineTo(tLeft.x, tLeft.y);
+      ctx.closePath();
+      ctx.stroke();
+
+      ctx.strokeStyle = isGolden
+        ? 'rgba(254, 240, 138, 0.9)'
+        : 'rgba(255, 255, 255, 0.42)';
+      ctx.lineWidth = isGolden ? 1.8 : 1.1;
       ctx.beginPath();
       ctx.moveTo(tLeft.x, tLeft.y);
       ctx.lineTo(tFront.x, tFront.y);
@@ -875,7 +898,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         const badge = letter ?? '★';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.font = `800 ${Math.round(13 * isoScale)}px "Bricolage Grotesque", "Plus Jakarta Sans", sans-serif`;
+        ctx.font = `700 ${Math.round(12 * isoScale)}px "Space Grotesk", "Plus Jakarta Sans", sans-serif`;
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3;
         ctx.strokeStyle = 'rgba(15, 23, 42, 0.48)';
@@ -884,48 +907,6 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         ctx.fillText(badge, cxTop, cyTop);
       }
 
-      ctx.restore();
-    };
-
-    const drawBlueprintGear = (
-      ctx: CanvasRenderingContext2D,
-      cx: number,
-      cy: number,
-      radius: number,
-      isDark: boolean,
-      angle: number
-    ) => {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(angle);
-      ctx.fillStyle = isDark ? 'rgba(56, 189, 248, 0.06)' : 'rgba(147, 197, 253, 0.26)';
-      ctx.strokeStyle = isDark ? 'rgba(56, 189, 248, 0.12)' : 'rgba(147, 197, 253, 0.38)';
-      ctx.lineWidth = 1.5;
-
-      const teeth = 6;
-      const outerR = radius;
-      const innerR = radius * 0.72;
-      ctx.beginPath();
-      for (let i = 0; i < teeth; i++) {
-        const a0 = (i / teeth) * Math.PI * 2;
-        const a1 = a0 + 0.22;
-        const a2 = a0 + 0.52;
-        const a3 = a0 + 0.74;
-        if (i === 0) ctx.moveTo(Math.cos(a0) * innerR, Math.sin(a0) * innerR);
-        else ctx.lineTo(Math.cos(a0) * innerR, Math.sin(a0) * innerR);
-        ctx.lineTo(Math.cos(a1) * outerR, Math.sin(a1) * outerR);
-        ctx.lineTo(Math.cos(a2) * outerR, Math.sin(a2) * outerR);
-        ctx.lineTo(Math.cos(a3) * innerR, Math.sin(a3) * innerR);
-      }
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      ctx.fillStyle = isDark ? '#181A20' : '#FBFDFF';
-      ctx.beginPath();
-      ctx.arc(0, 0, radius * 0.34, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
       ctx.restore();
     };
 
@@ -986,48 +967,411 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
 
       if (incognito) {
         const grad = ctx.createLinearGradient(0, 0, 0, h);
-        grad.addColorStop(0, visualWindStrength > 0.2 ? '#121826' : '#181A20');
-        grad.addColorStop(1, '#181A20');
+        grad.addColorStop(0, '#0D1322');
+        grad.addColorStop(0.55, '#172238');
+        grad.addColorStop(1, '#21304C');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, w, h);
+
+        // Crisp twinkling stars in night sky
+        ctx.save();
+        for (let s = 0; s < 22; s++) {
+          const sx = ((s * 173 + 47) % 1000) / 1000 * w;
+          const sy = ((s * 97 + 29) % 1000) / 1000 * (h * 0.55);
+          const twinkle = 0.25 + 0.45 * Math.sin(timeMs * 0.002 + s * 1.7);
+          ctx.fillStyle = `rgba(248, 250, 252, ${twinkle.toFixed(2)})`;
+          ctx.beginPath();
+          ctx.arc(sx, sy, s % 3 === 0 ? 1.4 : 1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       } else {
-        const skyProgress =
-          currentFloors >= 20 ? Math.min(1, 0.18 + (currentFloors - 20) / 20) : 0;
+        const highAlt = currentFloors >= 40;
+        const midAlt = currentFloors >= 16;
         const grad = ctx.createLinearGradient(0, 0, 0, h);
-        grad.addColorStop(0, skyProgress > 0.42 ? '#D6EBFF' : skyProgress > 0.1 ? '#EBF5FF' : '#FBFDFF');
-        grad.addColorStop(0.55, skyProgress > 0.42 ? '#ECF5FF' : '#F8FAFC');
-        grad.addColorStop(1, '#F8FAFC');
+        grad.addColorStop(0, highAlt ? '#96C8FF' : midAlt ? '#B5D9FF' : '#CFE6FF');
+        grad.addColorStop(0.58, highAlt ? '#D9ECFF' : '#EAF4FF');
+        grad.addColorStop(1, highAlt ? '#FDE8C8' : '#FFF8EC');
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, w, h);
       }
-
-      const gridSize = w < 520 ? 36 : 44;
-      const gridOffsetY = (camY * isoScale) % gridSize;
-      ctx.strokeStyle = incognito ? 'rgba(148, 163, 184, 0.08)' : 'rgba(191, 219, 254, 0.46)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      for (let gx = (w * 0.5) % gridSize; gx < w; gx += gridSize) {
-        ctx.moveTo(gx, 0);
-        ctx.lineTo(gx, h);
-      }
-      for (let gy = gridOffsetY; gy < h; gy += gridSize) {
-        ctx.moveTo(0, gy);
-        ctx.lineTo(w, gy);
-      }
-      ctx.stroke();
-
-      drawBlueprintGear(
-        ctx,
-        w - (w < 520 ? 54 : 86),
-        h - (w < 520 ? 54 : 84),
-        w < 520 ? 38 : 54,
-        incognito,
-        timeMs * 0.00018
-      );
 
       const originX = w * 0.5;
       const originY = h < 560 ? h * 0.70 : h * 0.72;
       const isPlaying = gameStateRef.current === 'PLAYING';
+
+      // Subtle Google DevFest geometric confetti accents in upper sky
+      ctx.save();
+      const confetti = [
+        { rx: 0.14, ry: 0.17, color: '#4285F4', kind: 'circle' },
+        { rx: 0.86, ry: 0.21, color: '#EA4335', kind: 'tri' },
+        { rx: 0.22, ry: 0.34, color: '#FBBC04', kind: 'diamond' },
+        { rx: 0.79, ry: 0.37, color: '#34A853', kind: 'plus' },
+        { rx: 0.09, ry: 0.44, color: '#EA4335', kind: 'circle' },
+        { rx: 0.91, ry: 0.12, color: '#FBBC04', kind: 'diamond' },
+      ];
+      ctx.globalAlpha = incognito ? 0.24 : 0.22;
+      confetti.forEach((c, idx) => {
+        const cx = c.rx * w;
+        const cy = c.ry * h + Math.sin(timeMs * 0.0011 + idx) * 4;
+        ctx.fillStyle = c.color;
+        ctx.strokeStyle = c.color;
+        if (c.kind === 'circle') {
+          ctx.beginPath();
+          ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (c.kind === 'tri') {
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - 5);
+          ctx.lineTo(cx + 5, cy + 4);
+          ctx.lineTo(cx - 5, cy + 4);
+          ctx.closePath();
+          ctx.fill();
+        } else if (c.kind === 'diamond') {
+          ctx.beginPath();
+          ctx.moveTo(cx, cy - 5);
+          ctx.lineTo(cx + 5, cy);
+          ctx.lineTo(cx, cy + 5);
+          ctx.lineTo(cx - 5, cy);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(cx - 4, cy);
+          ctx.lineTo(cx + 4, cy);
+          ctx.moveTo(cx, cy - 4);
+          ctx.lineTo(cx, cy + 4);
+          ctx.stroke();
+        }
+      });
+      ctx.restore();
+
+      // Parallax Da Nang Illustrated World (Son Tra ridges, skyline hints, sunlit Han River)
+      {
+        const farShift = camY * 0.22 * isoScale;
+        const midShift = camY * 0.5 * isoScale;
+        const riverShift = camY * 0.82 * isoScale;
+
+        // Soft drifting coastal clouds
+        ctx.save();
+        for (let i = 0; i < 4; i++) {
+          const cSpan = w + 240;
+          const cx = ((timeMs * 0.012 * (1 + i * 0.18) + i * 270) % cSpan) - 120;
+          const cy = h * (0.14 + i * 0.085) + farShift * 0.25;
+          if (cy > -40 && cy < h + 40) {
+            ctx.fillStyle = incognito ? 'rgba(148, 163, 184, 0.08)' : 'rgba(255, 255, 255, 0.65)';
+            ctx.beginPath();
+            ctx.ellipse(cx, cy, 46 + (i % 2) * 18, 13, 0, 0, Math.PI * 2);
+            ctx.ellipse(cx - 24, cy + 4, 24, 10, 0, 0, Math.PI * 2);
+            ctx.ellipse(cx + 26, cy + 3, 28, 11, 0, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.restore();
+
+        // Far mountain ridge (Ba Na & Son Tra)
+        const ridgeBaseY = originY + 56 * isoScale + farShift;
+        if (ridgeBaseY < h + 160) {
+          ctx.save();
+          ctx.fillStyle = incognito ? '#162138' : '#B5D5F5';
+          ctx.beginPath();
+          ctx.moveTo(0, h + 120);
+          ctx.lineTo(0, ridgeBaseY - 28);
+          ctx.quadraticCurveTo(w * 0.16, ridgeBaseY - 96, w * 0.34, ridgeBaseY - 34);
+          ctx.quadraticCurveTo(w * 0.56, ridgeBaseY - 12, w * 0.78, ridgeBaseY - 82);
+          ctx.quadraticCurveTo(w * 0.92, ridgeBaseY - 102, w, ridgeBaseY - 46);
+          ctx.lineTo(w, h + 120);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = incognito ? '#111A2D' : '#96BFE9';
+          ctx.beginPath();
+          ctx.moveTo(0, h + 120);
+          ctx.lineTo(0, ridgeBaseY - 8);
+          ctx.quadraticCurveTo(w * 0.22, ridgeBaseY - 52, w * 0.48, ridgeBaseY - 14);
+          ctx.quadraticCurveTo(w * 0.72, ridgeBaseY - 48, w, ridgeBaseY - 18);
+          ctx.lineTo(w, h + 120);
+          ctx.closePath();
+          ctx.fill();
+          ctx.restore();
+        }
+
+        // Mid-ground subtle coastal arch & lighthouse tower edge silhouettes
+        const midBaseY = originY + 62 * isoScale + midShift;
+        if (midBaseY < h + 140) {
+          ctx.save();
+          ctx.fillStyle = incognito ? 'rgba(30, 46, 74, 0.7)' : 'rgba(130, 178, 224, 0.45)';
+          // Left: subtle Admin Center lighthouse silhouette
+          const lx = w * 0.08;
+          ctx.fillRect(lx, midBaseY - 68, 16, 68);
+          ctx.beginPath();
+          ctx.moveTo(lx + 3, midBaseY - 68);
+          ctx.lineTo(lx + 13, midBaseY - 68);
+          ctx.lineTo(lx + 8, midBaseY - 82);
+          ctx.closePath();
+          ctx.fill();
+          // Right: subtle Dragon Bridge arch curve
+          ctx.strokeStyle = incognito ? 'rgba(56, 189, 248, 0.22)' : 'rgba(108, 164, 219, 0.55)';
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(w * 0.88, midBaseY + 6, 36, Math.PI, 0);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Foreground sunlit Han River & Da Nang Bay rolling waves + lively marine life on Welcome Screen
+        const riverY = originY + 72 * isoScale + riverShift;
+        if (riverY < h + 40) {
+          ctx.save();
+          const drawWaveBand = (
+            baseY: number,
+            amp: number,
+            freq: number,
+            speed: number,
+            phase: number,
+            fillStyle: string,
+            crestStroke?: string
+          ) => {
+            const step = 18;
+            ctx.beginPath();
+            ctx.moveTo(0, h + 60);
+            ctx.lineTo(0, baseY + Math.sin(phase) * amp);
+            for (let wx = step; wx <= w + step; wx += step) {
+              const wy = baseY + Math.sin(wx * freq + timeMs * speed + phase) * amp;
+              ctx.lineTo(wx, wy);
+            }
+            ctx.lineTo(w + step, h + 60);
+            ctx.closePath();
+            ctx.fillStyle = fillStyle;
+            ctx.fill();
+
+            if (crestStroke) {
+              ctx.beginPath();
+              ctx.moveTo(0, baseY + Math.sin(timeMs * speed + phase) * amp);
+              for (let wx = step; wx <= w + step; wx += step) {
+                const wy = baseY + Math.sin(wx * freq + timeMs * speed + phase) * amp;
+                ctx.lineTo(wx, wy);
+              }
+              ctx.strokeStyle = crestStroke;
+              ctx.lineWidth = 2;
+              ctx.stroke();
+            }
+          };
+
+          // Back deeper swell, mid vibrant water band, foreground rolling wave crest
+          drawWaveBand(
+            riverY - 4,
+            3.5,
+            0.016,
+            0.0014,
+            0.4,
+            incognito ? '#122238' : '#7BC1FF'
+          );
+          drawWaveBand(
+            riverY + 2,
+            4.2,
+            0.02,
+            -0.0019,
+            1.7,
+            incognito ? '#162944' : '#58ADFA',
+            incognito ? 'rgba(138, 180, 248, 0.34)' : 'rgba(255, 255, 255, 0.72)'
+          );
+          drawWaveBand(
+            riverY + 24,
+            3.2,
+            0.024,
+            0.0023,
+            3.1,
+            incognito ? '#112036' : '#409DF7',
+            incognito ? 'rgba(138, 180, 248, 0.2)' : 'rgba(255, 255, 255, 0.45)'
+          );
+
+          // Sunlit water shimmer lines
+          ctx.strokeStyle = incognito ? 'rgba(138, 180, 248, 0.24)' : 'rgba(255, 255, 255, 0.55)';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          for (let r = 0; r < 6; r++) {
+            const ry = riverY + 14 + r * 14;
+            if (ry > h) break;
+            const rx = ((r * 190 + timeMs * 0.022) % (w + 120)) - 60;
+            ctx.moveTo(rx, ry);
+            ctx.lineTo(rx + 42 + (r % 3) * 16, ry);
+          }
+          ctx.stroke();
+
+          // Playful swimming & leaping fish prominently shown on Welcome Screen (fading cleanly once climbing)
+          const marineVisibility =
+            gameStateRef.current === 'TITLE_MENU'
+              ? 1
+              : currentFloors === 0
+                ? 0.55
+                : Math.max(0, 1 - currentFloors / 4);
+
+          if (marineVisibility > 0.02) {
+            const drawFishShape = (
+              fx: number,
+              fy: number,
+              scale: number,
+              dir: 1 | -1,
+              angle: number,
+              bodyColor: string,
+              finColor: string,
+              tailWag: number,
+              alpha: number
+            ) => {
+              ctx.save();
+              ctx.globalAlpha = alpha;
+              ctx.translate(fx, fy);
+              ctx.rotate(angle);
+              ctx.scale(dir * scale, scale);
+
+              // Oscillating tail fin
+              ctx.save();
+              ctx.translate(-11, 0);
+              ctx.rotate(tailWag);
+              ctx.fillStyle = finColor;
+              ctx.beginPath();
+              ctx.moveTo(0, 0);
+              ctx.lineTo(-9, -6.5);
+              ctx.quadraticCurveTo(-6, 0, -9, 6.5);
+              ctx.closePath();
+              ctx.fill();
+              ctx.restore();
+
+              // Dorsal fin
+              ctx.fillStyle = finColor;
+              ctx.beginPath();
+              ctx.moveTo(-4, -5);
+              ctx.quadraticCurveTo(1, -11, 5, -4.5);
+              ctx.closePath();
+              ctx.fill();
+
+              // Plump streamlined body
+              ctx.fillStyle = bodyColor;
+              ctx.beginPath();
+              ctx.ellipse(0, 0, 12, 6.5, 0, 0, Math.PI * 2);
+              ctx.fill();
+
+              // Highlight belly sheen
+              ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+              ctx.beginPath();
+              ctx.ellipse(1.5, 1.8, 7.5, 2.5, 0, 0, Math.PI * 2);
+              ctx.fill();
+
+              // Crisp eye
+              ctx.fillStyle = '#FFFFFF';
+              ctx.beginPath();
+              ctx.arc(6.5, -1.5, 2.1, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.fillStyle = '#202124';
+              ctx.beginPath();
+              ctx.arc(7.1, -1.5, 1.1, 0, Math.PI * 2);
+              ctx.fill();
+
+              ctx.restore();
+            };
+
+            // 1. 3 Swimming Fish cruising smoothly beneath the top wave
+            const swimmers = [
+              { speed: 44, yOff: 28, dir: 1 as const, scale: 0.92, body: '#FB7185', fin: '#F43F5E', seed: 0 },
+              { speed: 34, yOff: 52, dir: -1 as const, scale: 0.82, body: '#FBBC04', fin: '#F59E0B', seed: 240 },
+              { speed: 52, yOff: 74, dir: 1 as const, scale: 0.76, body: '#22D3EE', fin: '#0891B2', seed: 510 },
+            ];
+            swimmers.forEach((f, idx) => {
+              const span = w + 120;
+              const rawX = (timeMs * 0.001 * f.speed + f.seed) % span;
+              const fx = f.dir === 1 ? rawX - 60 : w + 60 - rawX;
+              const fy = riverY + f.yOff + Math.sin(timeMs * 0.0032 + idx * 1.9) * 3.5;
+              if (fy > h - 8) return;
+              const wag = Math.sin(timeMs * 0.015 + idx * 2.1) * 0.38;
+              const swimTilt = Math.cos(timeMs * 0.0032 + idx * 1.9) * 0.08 * f.dir;
+              drawFishShape(fx, fy, f.scale, f.dir, swimTilt, f.body, f.fin, wag, marineVisibility * 0.88);
+
+              // 2 tiny rising bubbles ahead of swimmer
+              for (let b = 0; b < 2; b++) {
+                const bx = fx + f.dir * (14 + b * 5);
+                const by = fy - 4 - ((timeMs * 0.025 + b * 9 + idx * 5) % 14);
+                if (by > riverY + 4) {
+                  ctx.fillStyle = `rgba(255, 255, 255, ${(0.55 * marineVisibility).toFixed(2)})`;
+                  ctx.beginPath();
+                  ctx.arc(bx, by, 1.5 - b * 0.4, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              }
+            });
+
+            // 2. 2 Playful Leaping Fish in left & right open water lanes flanking the tower base
+            const jumpers = [
+              { laneFrac: 0.16, dir: 1 as const, periodMs: 4800, phaseMs: 0, spanX: 62, jumpH: 38, body: '#FB7185', fin: '#E11D48' },
+              { laneFrac: 0.84, dir: -1 as const, periodMs: 5300, phaseMs: 2400, spanX: 62, jumpH: 36, body: '#34A853', fin: '#0D9488' },
+            ];
+            jumpers.forEach((j, idx) => {
+              const localSpan = Math.min(j.spanX, w * 0.16);
+              const cyclePos = ((timeMs + j.phaseMs) % j.periodMs) / j.periodMs;
+              const airborneWindow = 0.36;
+              const centerX = w * j.laneFrac;
+              const waveAtCenter =
+                riverY + 2 + Math.sin(centerX * 0.02 + timeMs * -0.0019 + 1.7) * 4.2;
+
+              if (cyclePos < airborneWindow) {
+                const u = cyclePos / airborneWindow; // 0..1 across jump arc
+                const jx = centerX + j.dir * (u - 0.5) * localSpan;
+                const jy = waveAtCenter + 6 - Math.sin(u * Math.PI) * j.jumpH;
+                const dyDu = -Math.cos(u * Math.PI) * Math.PI * j.jumpH;
+                const dxDu = j.dir * localSpan;
+                const tangent = Math.atan2(dyDu, dxDu);
+                const visualAngle = j.dir === 1 ? tangent : tangent - Math.PI;
+                const wag = Math.sin(timeMs * 0.02 + idx) * 0.42;
+                drawFishShape(jx, jy, 1.05, j.dir, visualAngle, j.body, j.fin, wag, marineVisibility);
+
+                // Splash droplets & surface ripple at entry/exit
+                if (u < 0.24 || u > 0.76) {
+                  const splashPhase = u < 0.24 ? u / 0.24 : (u - 0.76) / 0.24;
+                  const splashX = u < 0.24 ? centerX - j.dir * localSpan * 0.5 : centerX + j.dir * localSpan * 0.5;
+                  ctx.strokeStyle = `rgba(255, 255, 255, ${((1 - splashPhase) * 0.85 * marineVisibility).toFixed(2)})`;
+                  ctx.lineWidth = 1.5;
+                  ctx.beginPath();
+                  ctx.ellipse(splashX, waveAtCenter + 3, 6 + splashPhase * 14, 2.2 + splashPhase * 3, 0, 0, Math.PI * 2);
+                  ctx.stroke();
+
+                  for (let d = -1; d <= 1; d++) {
+                    const dropX = splashX + d * (4 + splashPhase * 9);
+                    const dropY = waveAtCenter - Math.sin(splashPhase * Math.PI) * 14;
+                    ctx.fillStyle = `rgba(255, 255, 255, ${((1 - splashPhase) * marineVisibility).toFixed(2)})`;
+                    ctx.beginPath();
+                    ctx.arc(dropX, dropY, 2, 0, Math.PI * 2);
+                    ctx.fill();
+                  }
+                }
+              } else {
+                // Brief gentle ripple ring after diving back in
+                const settle = (cyclePos - airborneWindow) / 0.18;
+                if (settle < 1) {
+                  const splashX = centerX + j.dir * localSpan * 0.5;
+                  ctx.strokeStyle = `rgba(255, 255, 255, ${((1 - settle) * 0.55 * marineVisibility).toFixed(2)})`;
+                  ctx.lineWidth = 1.3;
+                  ctx.beginPath();
+                  ctx.ellipse(splashX, waveAtCenter + 3, 12 + settle * 16, 3 + settle * 3, 0, 0, Math.PI * 2);
+                  ctx.stroke();
+                }
+              }
+            });
+
+            // 3. Subtle sea-foam sparkle flecks gently bobbing along the top wave crest
+            for (let b = 0; b < 5; b++) {
+              const bx = ((b * 0.21 + 0.09) * w + Math.sin(timeMs * 0.0008 + b) * 10) % w;
+              const by = riverY + 1 + Math.sin(bx * 0.02 + timeMs * -0.0019 + 1.7) * 4.2;
+              ctx.fillStyle = `rgba(255, 255, 255, ${(0.72 * marineVisibility).toFixed(2)})`;
+              ctx.beginPath();
+              ctx.arc(bx, by, 2.1, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
+
+          ctx.restore();
+        }
+      }
 
       // Graphical high-altitude wind atmosphere: parallax cloud wisps + aerodynamic wind ribbons + breeze flecks
       if (visualWindStrength > 0.04) {
@@ -1463,7 +1807,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         ctx.save();
         ctx.globalAlpha = Math.max(0, alpha);
         ctx.textAlign = 'center';
-        ctx.font = '800 15px "Bricolage Grotesque", "Plus Jakarta Sans", sans-serif';
+        ctx.font = '700 15px "Space Grotesk", "Plus Jakarta Sans", sans-serif';
         ctx.lineJoin = 'round';
         ctx.lineWidth = 3.2;
         ctx.strokeStyle = incognito ? 'rgba(15, 23, 42, 0.92)' : 'rgba(255, 255, 255, 0.96)';
@@ -1487,39 +1831,36 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         const beatHit = isOnBeat(timeMs);
         const pulse = beatHit ? 1 : 0.45 + 0.35 * Math.cos(beatPhase * Math.PI * 2);
         const pillW = 76;
-        const pillH = 22;
+        const pillH = 24;
         const pillX = w * 0.5 - pillW * 0.5;
-        const pillY = h - 32;
+        const pillY = h - (w < 1024 ? 92 : 90);
 
         ctx.save();
-        ctx.fillStyle = beatHit
-          ? 'rgba(16, 185, 129, 0.92)'
-          : incognito
-            ? 'rgba(30, 41, 59, 0.72)'
-            : 'rgba(255, 255, 255, 0.84)';
-        ctx.strokeStyle = beatHit
-          ? 'rgba(5, 150, 105, 0.95)'
-          : incognito
-            ? 'rgba(71, 85, 105, 0.7)'
-            : 'rgba(203, 213, 225, 0.85)';
-        ctx.lineWidth = 1;
+        ctx.fillStyle = incognito ? '#0B0E17' : '#202124';
+        ctx.beginPath();
+        ctx.roundRect(pillX + 2, pillY + 2, pillW, pillH, 999);
+        ctx.fill();
+
+        ctx.fillStyle = beatHit ? '#34A853' : incognito ? '#1B2232' : '#FFFFFF';
+        ctx.strokeStyle = incognito ? '#9AA0A6' : '#202124';
+        ctx.lineWidth = 2;
         ctx.beginPath();
         ctx.roundRect(pillX, pillY, pillW, pillH, 999);
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = beatHit ? '#FFFFFF' : '#10B981';
+        ctx.fillStyle = beatHit ? '#FFFFFF' : '#34A853';
         ctx.globalAlpha = pulse;
         ctx.beginPath();
-        ctx.arc(pillX + 13, pillY + pillH * 0.5, beatHit ? 4.2 : 3.2, 0, Math.PI * 2);
+        ctx.arc(pillX + 14, pillY + pillH * 0.5, beatHit ? 4.2 : 3.2, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.globalAlpha = 1;
         ctx.font = '700 10px "JetBrains Mono", monospace';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = beatHit ? '#FFFFFF' : incognito ? '#CBD5E1' : '#334155';
-        ctx.fillText('♪ BEAT', pillX + 22, pillY + pillH * 0.5 + 0.5);
+        ctx.fillStyle = beatHit ? '#FFFFFF' : incognito ? '#F8FAFC' : '#202124';
+        ctx.fillText('♪ BEAT', pillX + 23, pillY + pillH * 0.5 + 0.5);
         ctx.restore();
       }
 

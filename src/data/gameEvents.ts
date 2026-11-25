@@ -2,7 +2,7 @@ import type { LandmarkArtId } from '../types/game';
 
 export const DEVFEST_WORD = 'DEVFEST';
 export const BEAT_INTERVAL_MS = 600;
-export const BEAT_WINDOW_MS = 105;
+export const BEAT_WINDOW_MS = 70;
 export const STORM_WARNING_SEC = 2.0;
 export const STORM_DURATION_BLOCKS = 3;
 
@@ -31,6 +31,7 @@ export interface DropEventSummary {
   extraSizeGain: number;
   usedStoneShield: boolean;
   collectedLetter: string | null;
+  missedLetter: boolean;
   completedDevfest: boolean;
   hitGoldenBlock: boolean;
   triggeredFever: boolean;
@@ -55,11 +56,11 @@ export function createInitialEventState(): ActiveEventState {
 }
 
 export function getNextBlockTraits(nextFloor: number, devfestProgress: number): BlockEventTraits {
-  const isGolden = nextFloor > 0 && nextFloor % 12 === 0;
+  const isGolden = nextFloor > 0 && nextFloor % 14 === 0;
   const shiftedFromGolden =
-    nextFloor > 3 && (nextFloor - 1) % 12 === 0 && (nextFloor - 4) % 4 === 0;
+    nextFloor > 5 && (nextFloor - 1) % 14 === 0 && (nextFloor - 6) % 5 === 0;
   const shouldSpawnLetter =
-    !isGolden && ((nextFloor >= 3 && (nextFloor - 3) % 4 === 0) || shiftedFromGolden);
+    !isGolden && ((nextFloor >= 5 && (nextFloor - 5) % 5 === 0) || shiftedFromGolden);
 
   return {
     isGolden,
@@ -83,8 +84,8 @@ export function getWindModifiers(state: ActiveEventState): {
   swayMultiplier: number;
 } {
   const windStrengthBoost =
-    state.stormPhase === 'active' ? 0.45 : state.stormPhase === 'warning' ? 0.15 : 0;
-  const swayMultiplier = state.anchorBlocksLeft > 0 ? 0.5 : 1;
+    state.stormPhase === 'active' ? 0.42 : state.stormPhase === 'warning' ? 0.14 : 0;
+  const swayMultiplier = state.anchorBlocksLeft > 0 ? 0.65 : 1;
   return { windStrengthBoost, swayMultiplier };
 }
 
@@ -107,17 +108,30 @@ export function resolveDropEvents(params: {
   floor: number;
   isPerfect: boolean;
   wasOffCenter: boolean;
+  overlapRatio: number;
+  isIncognito: boolean;
   comboStreak: number;
   blockTraits: BlockEventTraits;
   reachedLandmarkId: LandmarkArtId | null;
   onBeat: boolean;
 }): DropEventSummary {
-  const { state, floor, isPerfect, wasOffCenter, comboStreak, blockTraits, reachedLandmarkId, onBeat } =
-    params;
+  const {
+    state,
+    floor,
+    isPerfect,
+    wasOffCenter,
+    overlapRatio,
+    isIncognito,
+    comboStreak,
+    blockTraits,
+    reachedLandmarkId,
+    onBeat,
+  } = params;
 
   let bonusPoints = 0;
   let extraSizeGain = 0;
-  const scoreMultiplier = state.feverBlocksLeft > 0 ? 2 : 1;
+  // Incognito (2x) and Fever (1.5x) do not stack to 3x/4x
+  const scoreMultiplier = isIncognito ? 2 : state.feverBlocksLeft > 0 ? 1.5 : 1;
 
   let feverBlocksLeft = Math.max(0, state.feverBlocksLeft - 1);
   let anchorBlocksLeft = Math.max(0, state.anchorBlocksLeft - 1);
@@ -135,22 +149,27 @@ export function resolveDropEvents(params: {
   }
 
   let triggeredAnchor = false;
-  if (isPerfect && comboStreak >= 5 && comboStreak % 5 === 0) {
-    anchorBlocksLeft = 4;
+  if (isPerfect && comboStreak >= 6 && comboStreak % 6 === 0) {
+    anchorBlocksLeft = 3;
     triggeredAnchor = true;
   }
 
   let collectedLetter: string | null = null;
+  let missedLetter = false;
   let completedDevfest = false;
   if (blockTraits.letter) {
-    collectedLetter = blockTraits.letter;
-    devfestProgress += 1;
-    if (devfestProgress >= DEVFEST_WORD.length) {
-      devfestProgress = 0;
-      devfestCycles += 1;
-      bonusPoints += 10;
-      extraSizeGain += 8;
-      completedDevfest = true;
+    if (isPerfect || overlapRatio >= 0.75) {
+      collectedLetter = blockTraits.letter;
+      devfestProgress += 1;
+      if (devfestProgress >= DEVFEST_WORD.length) {
+        devfestProgress = 0;
+        devfestCycles += 1;
+        bonusPoints += 6;
+        extraSizeGain += 4;
+        completedDevfest = true;
+      }
+    } else {
+      missedLetter = true;
     }
   }
 
@@ -158,9 +177,9 @@ export function resolveDropEvents(params: {
   let triggeredFever = false;
   if (blockTraits.isGolden) {
     hitGoldenBlock = true;
-    bonusPoints += 5;
+    bonusPoints += isPerfect ? 3 : 2;
     if (isPerfect) {
-      feverBlocksLeft = Math.max(feverBlocksLeft, 4);
+      feverBlocksLeft = Math.max(feverBlocksLeft, 3);
       triggeredFever = true;
     }
   }
@@ -172,10 +191,10 @@ export function resolveDropEvents(params: {
     if (stormBlocksLeft <= 0) {
       stormPhase = 'idle';
       stormBlocksLeft = 0;
-      bonusPoints += 8;
+      bonusPoints += 4;
       completedStorm = true;
     }
-  } else if (stormPhase === 'idle' && floor >= 34 && (floor - 34) % 14 === 0) {
+  } else if (stormPhase === 'idle' && floor >= 34 && (floor - 34) % 16 === 0) {
     stormPhase = 'warning';
     stormWarningRemaining = STORM_WARNING_SEC;
     startedStormWarning = true;
@@ -183,7 +202,7 @@ export function resolveDropEvents(params: {
 
   let landmarkBuff: 'fever' | 'shield' | 'bonus' | null = null;
   if (reachedLandmarkId === 'dragon_bridge' || reachedLandmarkId === 'ban_co_peak') {
-    feverBlocksLeft = Math.max(feverBlocksLeft, 3);
+    feverBlocksLeft = Math.max(feverBlocksLeft, 2);
     landmarkBuff = 'fever';
   } else if (reachedLandmarkId === 'linh_ung' || reachedLandmarkId === 'golden_bridge') {
     stoneShieldCharges = 1;
@@ -193,12 +212,11 @@ export function resolveDropEvents(params: {
     reachedLandmarkId === 'carp_dragon' ||
     reachedLandmarkId === 'admin_center'
   ) {
-    bonusPoints += 5;
-    extraSizeGain += 6;
+    bonusPoints += 3;
     landmarkBuff = 'bonus';
   }
 
-  const beatBonus = onBeat ? (isPerfect ? 3 : 2) : 0;
+  const beatBonus = onBeat ? (isPerfect ? 2 : 1) : 0;
   bonusPoints += beatBonus;
 
   return {
@@ -217,6 +235,7 @@ export function resolveDropEvents(params: {
     extraSizeGain,
     usedStoneShield,
     collectedLetter,
+    missedLetter,
     completedDevfest,
     hitGoldenBlock,
     triggeredFever,

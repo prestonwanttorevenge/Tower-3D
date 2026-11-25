@@ -1,16 +1,15 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   MapPin,
   Search,
   EyeOff,
   RotateCcw,
-  Compass,
   Award,
-  Layers,
   X,
   Volume2,
   VolumeX,
   Map,
+  HelpCircle,
 } from 'lucide-react';
 import {
   AudioScale,
@@ -26,12 +25,24 @@ import {
   DEVFEST_WORD,
   createInitialEventState,
 } from './data/gameEvents';
+import {
+  DEFAULT_EVENT_CONFIG,
+  DeviceRecord,
+  PublicEventConfig,
+  RunTelemetry,
+  getAttemptsRemaining,
+  toPublicConfig,
+} from './services/boothRules';
+import { getDeviceFingerprintHash, getOrCreateDeviceId } from './services/deviceIdentity';
+import { BoothApiError, boothApi } from './services/boothApi';
 import { soundFx } from './audio/soundFx';
 import { TowerCanvas, DropOutcome } from './components/TowerCanvas';
 import { MusicLabPanel } from './components/MusicLabPanel';
 import { LandmarkAtlasModal } from './components/LandmarkAtlasModal';
 import { LandmarkDetailModal } from './components/LandmarkDetailModal';
 import { MascotDetailModal } from './components/MascotDetailModal';
+import { ClaimTicketCard } from './components/ClaimTicketCard';
+import { AdminPanel } from './components/AdminPanel';
 import {
   DaNangLandmarkModel,
   GdgocMascotSticker,
@@ -40,11 +51,65 @@ import {
 
 const STORAGE_BEST_SCORE = 'stacklab_danang_best_score_v1';
 const STORAGE_UNLOCKED_LANDMARKS = 'stacklab_danang_unlocked_v1';
+const STORAGE_NICKNAME = 'stacklab_nickname_v1';
+const DEVFEST_GOOGLE_COLORS = ['#4285F4', '#EA4335', '#FBBC04', '#34A853'];
+
+function checkIsAdminRoute(): boolean {
+  if (typeof window === 'undefined') return false;
+  return window.location.pathname === '/admin' || window.location.hash === '#admin';
+}
 
 export default function App() {
+  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(checkIsAdminRoute);
   const [language, setLanguage] = useState<Language>('vi');
   const [gameState, setGameState] = useState<GameState>('TITLE_MENU');
   const [gameMode, setGameMode] = useState<GameMode>('DANANG');
+
+  // Booth & Device Verification State
+  const [deviceId, setDeviceId] = useState<string>('');
+  const [fpHash, setFpHash] = useState<string>('');
+  const [eventConfig, setEventConfig] = useState<PublicEventConfig>(() =>
+    toPublicConfig(DEFAULT_EVENT_CONFIG)
+  );
+  const [deviceRecord, setDeviceRecord] = useState<DeviceRecord | null>(null);
+  const [nickname, setNickname] = useState<string>(() => {
+    try {
+      return localStorage.getItem(STORAGE_NICKNAME) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [accessCode, setAccessCode] = useState<string>('');
+  const [startError, setStartError] = useState<string>('');
+  const [isStarting, setIsStarting] = useState<boolean>(false);
+  const isStartingRef = useRef<boolean>(false);
+  const nicknameInputRef = useRef<HTMLInputElement | null>(null);
+
+  const runTrackerRef = useRef<{
+    runId: string | null;
+    startedAtMs: number;
+    score: number;
+    floor: number;
+    perfectCount: number;
+    maxCombo: number;
+    dropsCount: number;
+    devfestCycles: number;
+    goldenHits: number;
+    stormCleared: number;
+    beatHits: number;
+  }>({
+    runId: null,
+    startedAtMs: 0,
+    score: 0,
+    floor: 0,
+    perfectCount: 0,
+    maxCombo: 0,
+    dropsCount: 0,
+    devfestCycles: 0,
+    goldenHits: 0,
+    stormCleared: 0,
+    beatHits: 0,
+  });
 
   // Score & progression
   const [score, setScore] = useState<number>(0);
@@ -93,16 +158,69 @@ export default function App() {
   const [scale, setScale] = useState<AudioScale>('major');
   const [lastNoteName, setLastNoteName] = useState<string>('');
 
-  // Signals & Modals
+  // Signals, Popovers & Modals
   const [dropSignal, setDropSignal] = useState<number>(0);
   const [resetSignal, setResetSignal] = useState<number>(0);
   const [rescueSignal, setRescueSignal] = useState<number>(0);
   const [atlasOpen, setAtlasOpen] = useState<boolean>(false);
   const [guideOpen, setGuideOpen] = useState<boolean>(false);
   const [mascotOpen, setMascotOpen] = useState<boolean>(false);
+  const [soundOpen, setSoundOpen] = useState<boolean>(false);
 
   const isIncognito = incognitoBlocksLeft > 0;
-  const isCanvasPaused = Boolean(inspectedLandmark || atlasOpen || guideOpen || mascotOpen);
+  const isCanvasPaused = Boolean(
+    inspectedLandmark || atlasOpen || guideOpen || mascotOpen || soundOpen
+  );
+
+  // Listen to /admin or #admin route changes
+  useEffect(() => {
+    const syncRoute = () => setIsAdminRoute(checkIsAdminRoute());
+    window.addEventListener('hashchange', syncRoute);
+    window.addEventListener('popstate', syncRoute);
+    return () => {
+      window.removeEventListener('hashchange', syncRoute);
+      window.removeEventListener('popstate', syncRoute);
+    };
+  }, []);
+
+  const refreshBoothSession = useCallback(async (id: string, fp: string) => {
+    if (!id) return;
+    try {
+      const session = await boothApi.getSession(id, fp);
+      setEventConfig(session.config);
+      setDeviceRecord(session.device);
+      if (session.device?.nickname) {
+        setNickname((prev) => prev || session.device?.nickname || '');
+      }
+    } catch {
+      // keep existing state if offline
+    }
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([getOrCreateDeviceId(), getDeviceFingerprintHash()]).then(([id, fp]) => {
+      if (!active) return;
+      setDeviceId(id);
+      setFpHash(fp);
+      void refreshBoothSession(id, fp);
+    });
+    return () => {
+      active = false;
+    };
+  }, [refreshBoothSession]);
+
+  // Live-sync config/device when Admin toggles BOOTH <-> FREE_PLAY
+  useEffect(() => {
+    if (!deviceId || isAdminRoute || gameState === 'PLAYING') return;
+    const sync = () => void refreshBoothSession(deviceId, fpHash);
+    window.addEventListener('focus', sync);
+    window.addEventListener('storage', sync);
+    return () => {
+      window.removeEventListener('focus', sync);
+      window.removeEventListener('storage', sync);
+    };
+  }, [deviceId, fpHash, gameState, isAdminRoute, refreshBoothSession]);
 
   useEffect(() => {
     soundFx.setIncognitoFilter(isIncognito);
@@ -136,46 +254,108 @@ export default function App() {
 
   const handleOpenLandmarkPopup = useCallback((landmark: DaNangLandmark) => {
     soundFx.playPopupTap();
+    setSoundOpen(false);
     setInspectedLandmark(landmark);
   }, []);
 
   const handleOpenMascotPopup = useCallback(() => {
     soundFx.playMascotTap();
+    setSoundOpen(false);
     setMascotOpen(true);
   }, []);
 
-  const startNewGame = useCallback(() => {
-    soundFx.unlock();
-    soundFx.playStart();
+  const startNewGame = useCallback(async () => {
+    if (isStartingRef.current) return;
 
-    setScore(0);
-    setFloor(0);
-    setComboStreak(0);
-    setMaxComboRun(0);
-    setPerfectCountRun(0);
-    setDidYouMeanCharges(1);
-    setDidYouMeanArmed(false);
-    setDeathRescueCharges(1);
-    setIncognitoCharges(1);
-    setIncognitoBlocksLeft(0);
-    setEventState(createInitialEventState());
-    setLastNoteName('');
-    setActiveToast(null);
-    setInspectedLandmark(null);
-    setResetSignal((n) => n + 1);
-    setGameState('PLAYING');
-  }, []);
+    const cleanName = nickname.trim();
+    if (!cleanName) {
+      setStartError(
+        language === 'vi'
+          ? 'Nhập tên của bạn trước khi bắt đầu.'
+          : 'Enter your nickname to start.'
+      );
+      nicknameInputRef.current?.focus();
+      return;
+    }
+
+    isStartingRef.current = true;
+    setIsStarting(true);
+    setStartError('');
+
+    try {
+      const activeId = deviceId || (await getOrCreateDeviceId());
+      const activeFp = fpHash || (await getDeviceFingerprintHash());
+      if (!deviceId) setDeviceId(activeId);
+      if (!fpHash) setFpHash(activeFp);
+
+      try {
+        localStorage.setItem(STORAGE_NICKNAME, cleanName);
+      } catch {
+        // ignore
+      }
+
+      const res = await boothApi.startRun(activeId, activeFp, cleanName, accessCode);
+      setDeviceRecord(res.device);
+
+      runTrackerRef.current = {
+        runId: res.runId,
+        startedAtMs: Date.now(),
+        score: 0,
+        floor: 0,
+        perfectCount: 0,
+        maxCombo: 0,
+        dropsCount: 0,
+        devfestCycles: 0,
+        goldenHits: 0,
+        stormCleared: 0,
+        beatHits: 0,
+      };
+
+      soundFx.unlock();
+      soundFx.playStart();
+
+      setScore(0);
+      setFloor(0);
+      setComboStreak(0);
+      setMaxComboRun(0);
+      setPerfectCountRun(0);
+      setDidYouMeanCharges(1);
+      setDidYouMeanArmed(false);
+      setDeathRescueCharges(res.mode === 'FREE_PLAY' ? 1 : 0);
+      setIncognitoCharges(1);
+      setIncognitoBlocksLeft(0);
+      setEventState(createInitialEventState());
+      setLastNoteName('');
+      setActiveToast(null);
+      setInspectedLandmark(null);
+      setSoundOpen(false);
+      setResetSignal((n) => n + 1);
+      setGameState('PLAYING');
+    } catch (err) {
+      const apiErr = err as BoothApiError;
+      if (apiErr?.code === 'ATTEMPTS_EXHAUSTED' || apiErr?.code === 'ALREADY_CLAIMED') {
+        void refreshBoothSession(deviceId, fpHash);
+        setGameState('TITLE_MENU');
+      }
+      setStartError(apiErr?.message || 'Không thể bắt đầu lượt chơi.');
+    } finally {
+      isStartingRef.current = false;
+      setIsStarting(false);
+    }
+  }, [accessCode, deviceId, fpHash, language, nickname, refreshBoothSession]);
 
   const rescueWithAutoCorrect = useCallback(() => {
+    if (eventConfig.mode === 'BOOTH') return;
     if (gameState !== 'GAME_OVER' || deathRescueCharges <= 0) return;
     soundFx.unlock();
     soundFx.playAutoCorrectChime();
     setDeathRescueCharges(0);
     setDidYouMeanArmed(false);
     setInspectedLandmark(null);
+    setSoundOpen(false);
     setGameState('PLAYING');
     setRescueSignal((n) => n + 1);
-  }, [deathRescueCharges, gameState]);
+  }, [deathRescueCharges, eventConfig.mode, gameState]);
 
   const armDidYouMean = useCallback(() => {
     if (gameState !== 'PLAYING') return;
@@ -188,12 +368,12 @@ export default function App() {
     soundFx.playAutoCorrectChime();
     showToast({
       kind: 'did_you_mean',
-      title: 'Auto-Correct (1x/ván)',
+      title: 'Auto-Correct',
       subtitle:
         language === 'vi'
-          ? 'Đã bật Auto-Correct! Nhịp thả kế tiếp sẽ tự căn thẳng Perfect (dùng 1 lần/ván).'
-          : 'Auto-Correct armed! Next drop snaps to Perfect (1 use per run).',
-      accent: '#2563EB',
+          ? 'Lượt thả kế tiếp tự căn thẳng Perfect.'
+          : 'Next drop snaps to Perfect.',
+      accent: '#4285F4',
     });
   }, [didYouMeanArmed, didYouMeanCharges, gameState, language, showToast]);
 
@@ -211,12 +391,12 @@ export default function App() {
     soundFx.playIncognitoToggle(true);
     showToast({
       kind: 'incognito',
-      title: 'Incognito Mode',
+      title: 'Incognito · 2x',
       subtitle:
         language === 'vi'
-          ? '6 tầng tiếp theo: Tốc độ -35%, vùng Perfect +55%, điểm x2!'
-          : 'Next 6 blocks: -35% speed, +55% Perfect zone, 2x score!',
-      accent: '#38BDF8',
+          ? '6 tầng kế: chậm -35%, vùng Perfect +55%, x2 điểm.'
+          : '6 blocks: -35% speed, +55% Perfect zone, 2x score.',
+      accent: '#8AB4F8',
     });
   }, [gameState, incognitoBlocksLeft, incognitoCharges, language, showToast]);
 
@@ -241,7 +421,47 @@ export default function App() {
         setIncognitoBlocksLeft(0);
         setDidYouMeanArmed(false);
         setGameState('GAME_OVER');
+
+        const t = runTrackerRef.current;
+        if (t.runId && deviceId) {
+          const telemetry: RunTelemetry = {
+            floor: t.floor,
+            score: t.score,
+            perfectCount: t.perfectCount,
+            maxCombo: t.maxCombo,
+            dropsCount: t.dropsCount,
+            durationMs: Math.max(0, Date.now() - t.startedAtMs),
+            devfestCycles: t.devfestCycles,
+            goldenHits: t.goldenHits,
+            stormCleared: t.stormCleared,
+            beatHits: t.beatHits,
+          };
+          void boothApi
+            .finishRun(t.runId, deviceId, telemetry)
+            .then((res) => {
+              setDeviceRecord(res.device);
+              setEventConfig(res.config);
+            })
+            .catch(() => {
+              // ignore transient network errors
+            });
+          runTrackerRef.current.runId = null;
+        }
         return;
+      }
+
+      const ev = outcome.eventSummary;
+      const tracker = runTrackerRef.current;
+      tracker.score += outcome.pointsEarned;
+      tracker.floor = outcome.floor;
+      tracker.dropsCount += 1;
+      if (outcome.isPerfect) tracker.perfectCount += 1;
+      tracker.maxCombo = Math.max(tracker.maxCombo, outcome.comboStreak);
+      if (ev) {
+        tracker.devfestCycles = outcome.eventState.devfestCycles;
+        if (ev.hitGoldenBlock) tracker.goldenHits += 1;
+        if (ev.completedStorm) tracker.stormCleared += 1;
+        if (ev.beatBonus > 0) tracker.beatHits += 1;
       }
 
       setScore((prev) => {
@@ -267,7 +487,6 @@ export default function App() {
       const noteName = soundFx.playBlockDrop(outcome.comboStreak, outcome.isPerfect);
       setLastNoteName(noteName);
 
-      const ev = outcome.eventSummary;
       if (ev?.completedDevfest || ev?.completedStorm || ev?.triggeredFever) {
         soundFx.playEventReward();
       } else if (ev?.collectedLetter) {
@@ -292,12 +511,12 @@ export default function App() {
       if (outcome.wasAutoCorrected) {
         showToast({
           kind: 'did_you_mean',
-          title: 'Auto-Correct: Perfect!',
+          title: 'Auto-Correct',
           subtitle:
             language === 'vi'
-              ? 'Đã tự căn thẳng Perfect & phục hồi độ rộng khối (1/1 lần).'
-              : 'Auto-snapped to Perfect & restored block width (1/1 used).',
-          accent: '#2563EB',
+              ? 'Đã căn thẳng Perfect & hồi rộng khối.'
+              : 'Snapped to Perfect & restored block width.',
+          accent: '#4285F4',
         });
       }
 
@@ -322,25 +541,20 @@ export default function App() {
         const buffText =
           ev?.landmarkBuff === 'fever'
             ? language === 'vi'
-              ? ' · Buff x2 điểm (3 tầng)'
-              : ' · 2x Score Buff (3 floors)'
+              ? 'Fever 1.5x (2 tầng)'
+              : 'Fever 1.5x (2 blocks)'
             : ev?.landmarkBuff === 'shield'
               ? language === 'vi'
-                ? ' · Khiên giữ khối (1x)'
-                : ' · Stone Shield (1x)'
+                ? 'Khiên giảm 50% cắt (1x)'
+                : 'Stone Guard -50% cut (1x)'
               : ev?.landmarkBuff === 'bonus'
-                ? language === 'vi'
-                  ? ' · +5 điểm & mở rộng khối'
-                  : ' · +5 pts & +SIZE'
+                ? '+3 pts'
                 : '';
 
         showToast({
           kind: 'landmark',
-          title: `${language === 'vi' ? lm.nameVi : lm.nameEn} · ${formatAltitude(lm.altitudeMeters, language, true)}`,
-          subtitle:
-            (language === 'vi'
-              ? 'Đã mở khóa biểu tượng Đà Nẵng mới!'
-              : 'New Da Nang landmark unlocked!') + buffText,
+          title: `${language === 'vi' ? lm.nameVi : lm.nameEn} · ${formatAltitude(lm.altitudeMeters, language)} ASL`,
+          subtitle: buffText || (language === 'vi' ? 'Mở khóa địa danh mới' : 'Landmark unlocked'),
           accent: lm.accentHex,
           landmarkId: lm.id,
           landmarkObj: lm,
@@ -349,77 +563,87 @@ export default function App() {
         if (ev.completedDevfest) {
           showToast({
             kind: 'event',
-            title: 'DEVFEST! +10 pts',
+            title: 'DEVFEST +6',
             subtitle:
               language === 'vi'
-                ? 'Ghép đủ 7 chữ DEVFEST: thưởng +10 điểm & mở rộng khối!'
-                : 'Completed DEVFEST: +10 bonus pts & block width boost!',
-            accent: '#EA4335',
+                ? 'Đủ 7 chữ DEVFEST · +6 điểm & nới khối.'
+                : '7 letters complete · +6 pts & +SIZE.',
+            accent: '#34A853',
           });
         } else if (ev.startedStormWarning) {
           showToast({
             kind: 'event',
-            title: language === 'vi' ? 'Cơn gió lốc Sơn Trà!' : 'Son Tra Storm Gust!',
+            title: language === 'vi' ? 'Gió lốc Sơn Trà' : 'Son Tra Storm',
             subtitle:
               language === 'vi'
-                ? 'Sắp có gió mạnh trong 3 tầng — giữ thăng bằng để nhận +8 điểm!'
-                : 'Strong gust incoming for 3 floors — survive for +8 pts!',
-            accent: '#0284C7',
+                ? 'Gió mạnh trong 3 tầng tới (+4 điểm nếu qua).'
+                : 'Strong gust for 3 floors (+4 pts if cleared).',
+            accent: '#4285F4',
           });
         } else if (ev.completedStorm) {
           showToast({
             kind: 'event',
-            title: language === 'vi' ? 'Chống bão thành công! +8 pts' : 'Storm Survived! +8 pts',
+            title: language === 'vi' ? 'Qua bão +4' : 'Storm Cleared +4',
             subtitle:
-              language === 'vi'
-                ? 'Vượt qua 3 tầng gió lốc Sơn Trà!'
-                : 'Cleared 3 storm gust floors!',
-            accent: '#0EA5E9',
+              language === 'vi' ? 'Vượt qua 3 tầng gió mạnh.' : 'Cleared 3 storm blocks.',
+            accent: '#4285F4',
           });
         } else if (ev.triggeredFever) {
           showToast({
             kind: 'event',
-            title: 'Golden Fever x2!',
+            title: 'Golden Fever · 1.5x',
             subtitle:
               language === 'vi'
-                ? 'Khối Vàng Perfect: +5 điểm & x2 điểm trong 4 tầng!'
-                : 'Golden Block Perfect: +5 pts & 2x score for 4 floors!',
-            accent: '#D97706',
+                ? '+3 điểm & nhân 1.5x điểm trong 3 tầng.'
+                : '+3 pts & 1.5x score for 3 blocks.',
+            accent: '#FBBC04',
           });
         } else if (ev.triggeredAnchor) {
           showToast({
             kind: 'event',
-            title: language === 'vi' ? 'Khối Neo Chống Gió!' : 'Anchor Block Active!',
+            title: language === 'vi' ? 'Khối Neo -35% gió' : 'Anchor -35% sway',
             subtitle:
               language === 'vi'
-                ? 'Chuỗi 5 Perfect: Giảm 50% độ rung gió trong 4 tầng!'
-                : '5-Perfect streak: -50% wind sway for 4 floors!',
-            accent: '#0D9488',
+                ? 'Chuỗi 6 Perfect · giảm rung trong 3 tầng.'
+                : '6-Perfect streak · calmer sway for 3 blocks.',
+            accent: '#34A853',
           });
         } else if (ev.usedStoneShield) {
           showToast({
             kind: 'event',
-            title: language === 'vi' ? 'Khiên Bàn Tay Đá!' : 'Stone Hand Shield!',
+            title: language === 'vi' ? 'Khiên Bàn Tay Đá' : 'Stone Guard',
             subtitle:
               language === 'vi'
-                ? 'Đã giữ nguyên kích thước khối dù thả hơi lệch!'
-                : 'Prevented block slicing on an off-center drop!',
-            accent: '#F59E0B',
+                ? 'Giảm một nửa phần bị cắt lệch.'
+                : 'Halved the off-center slice.',
+            accent: '#EA4335',
           });
         }
       }
     },
-    [bestScore, incognitoBlocksLeft, language, showToast]
+    [bestScore, deviceId, incognitoBlocksLeft, language, showToast]
   );
 
   useEffect(() => {
+    if (isAdminRoute) return;
+
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (inspectedLandmark || atlasOpen || guideOpen || mascotOpen) {
+      const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
+        if (e.key === 'Enter' && gameState === 'TITLE_MENU') {
+          e.preventDefault();
+          void startNewGame();
+        }
+        return;
+      }
+
+      if (inspectedLandmark || atlasOpen || guideOpen || mascotOpen || soundOpen) {
         if (e.key === 'Escape') {
           setInspectedLandmark(null);
           setAtlasOpen(false);
           setGuideOpen(false);
           setMascotOpen(false);
+          setSoundOpen(false);
         }
         return;
       }
@@ -427,12 +651,12 @@ export default function App() {
       if (e.code === 'Space' || e.code === 'Enter') {
         e.preventDefault();
         if (gameState === 'TITLE_MENU' || gameState === 'GAME_OVER') {
-          startNewGame();
+          void startNewGame();
         } else if (gameState === 'PLAYING') {
           setDropSignal((s) => s + 1);
         }
       } else if (e.key === 'q' || e.key === 'Q') {
-        if (gameState === 'GAME_OVER' && deathRescueCharges > 0) {
+        if (gameState === 'GAME_OVER' && deathRescueCharges > 0 && eventConfig.mode === 'FREE_PLAY') {
           rescueWithAutoCorrect();
         } else {
           armDidYouMean();
@@ -451,12 +675,15 @@ export default function App() {
     armDidYouMean,
     atlasOpen,
     deathRescueCharges,
+    eventConfig.mode,
     gameState,
     guideOpen,
     handleToggleMute,
     inspectedLandmark,
+    isAdminRoute,
     mascotOpen,
     rescueWithAutoCorrect,
+    soundOpen,
     startNewGame,
   ]);
 
@@ -478,585 +705,429 @@ export default function App() {
     return { currentLandmark: current, nextLandmark: next, altitudeProgress: pct };
   }, [floor]);
 
+  if (isAdminRoute) {
+    return (
+      <AdminPanel
+        onBackToGame={() => {
+          window.history.pushState(null, '', '/');
+          setIsAdminRoute(false);
+          if (deviceId) void refreshBoothSession(deviceId, fpHash);
+        }}
+      />
+    );
+  }
+
+  const attemptsRemaining = getAttemptsRemaining(deviceRecord, eventConfig);
+  const totalBoothAllowed = eventConfig.maxAttempts + (deviceRecord?.bonusAttempts ?? 0);
+  const isBoothLocked =
+    eventConfig.mode === 'BOOTH' &&
+    Boolean(deviceRecord && (attemptsRemaining <= 0 || deviceRecord.claimed));
+
   const approxMeters = getAltitudeAtFloor(floor);
+  const pillClass = isIncognito ? 'devfest-pill-dark' : 'devfest-pill';
+  const cardClass = isIncognito ? 'devfest-card-dark' : 'devfest-card';
+  const scales: { id: AudioScale; short: string }[] = [
+    { id: 'pentatonic', short: 'Penta' },
+    { id: 'major', short: 'Major' },
+    { id: 'lydian', short: 'Lydian' },
+  ];
 
   return (
     <div
-      className={`h-[100dvh] lg:h-auto lg:min-h-screen flex flex-col overflow-hidden lg:overflow-visible transition-colors duration-300 ${
-        isIncognito ? 'bg-[#13151A] text-slate-100' : 'bg-[#F8FAFC] text-slate-900'
+      className={`relative h-[100dvh] w-full max-w-full overflow-hidden select-none transition-colors duration-300 ${
+        isIncognito ? 'bg-[#0D1322] text-[#F8FAFC]' : 'bg-[#CFE6FF] text-[#202124]'
       }`}
     >
-      {/* Top Bar: Compact 52px on mobile, 3-Zone Contract on desktop */}
-      <header
-        className={`shrink-0 border-b transition-colors ${
-          isIncognito ? 'border-slate-800 bg-[#181A20]' : 'border-slate-200 bg-white'
-        }`}
-      >
-        <div className="mx-auto flex h-13 lg:h-auto max-w-[1440px] items-center justify-between gap-2 sm:gap-8 px-2.5 sm:px-6 lg:py-3.5">
-          {/* Zone 1: Wordmark with 4-color GDG < > bracket emblem */}
-          <span className="font-display text-[15px] sm:text-lg font-extrabold tracking-tight whitespace-nowrap shrink-0 inline-flex items-center gap-1 sm:gap-1.5">
-            <svg
-              width="18"
-              height="13"
-              viewBox="0 0 24 16"
-              fill="none"
-              aria-hidden="true"
-              className="shrink-0 sm:w-[20px] sm:h-[14px]"
-            >
+      {/* Full-Bleed Interactive Stage */}
+      <TowerCanvas
+        gameState={gameState}
+        gameMode={gameMode}
+        language={language}
+        isIncognito={isIncognito}
+        isPaused={isCanvasPaused}
+        didYouMeanArmed={didYouMeanArmed}
+        onConsumeDidYouMean={consumeDidYouMean}
+        onDropOutcome={handleDropOutcome}
+        onEventStateChange={setEventState}
+        onSelectLandmark={handleOpenLandmarkPopup}
+        onSelectMascot={handleOpenMascotPopup}
+        onStartGame={() => {
+          if (!isBoothLocked) void startNewGame();
+        }}
+        dropSignal={dropSignal}
+        resetSignal={resetSignal}
+        rescueSignal={rescueSignal}
+      />
+
+      {/* Compact Single-Row Top Bar */}
+      <header className="pointer-events-none absolute top-3 inset-x-3 sm:top-4 sm:inset-x-6 z-20 flex items-center justify-between gap-2">
+        <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+          <div className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 ${pillClass}`}>
+            <svg width="16" height="11" viewBox="0 0 24 16" fill="none" aria-hidden="true">
               <path d="M9.5 2L3 8" stroke="#4285F4" strokeWidth="3.2" strokeLinecap="round" />
               <path d="M3 8L9.5 14" stroke="#EA4335" strokeWidth="3.2" strokeLinecap="round" />
               <path d="M14.5 2L21 8" stroke="#FBBC04" strokeWidth="3.2" strokeLinecap="round" />
               <path d="M21 8L14.5 14" stroke="#34A853" strokeWidth="3.2" strokeLinecap="round" />
             </svg>
-            <span>
-              StackLab{' '}
-              <span className={isIncognito ? 'text-sky-400' : 'text-blue-600'}>Đà Nẵng</span>
+            <span className="font-display text-xs sm:text-sm font-bold tracking-tight whitespace-nowrap">
+              StackLab<span className="hidden sm:inline text-[#4285F4]"> Đà Nẵng</span>
             </span>
-          </span>
+          </div>
 
-          {/* Zone 2: Desktop nav links */}
-          <nav className="hidden lg:flex items-center gap-6 text-sm font-medium">
-            <button
-              type="button"
-              onClick={() => setAtlasOpen(true)}
-              className={`whitespace-nowrap shrink-0 hover:underline underline-offset-4 transition-colors ${
-                isIncognito ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
+          {gameState === 'PLAYING' && (
+            <span
+              className={`hidden sm:inline-flex items-center rounded-full px-2.5 py-1 font-mono-tabular text-[11px] font-bold ${
+                eventConfig.mode === 'BOOTH' ? 'devfest-btn-yellow' : pillClass
               }`}
             >
-              {language === 'vi' ? 'Bản đồ Đà Nẵng' : 'Da Nang Atlas'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setGuideOpen(true)}
-              className={`whitespace-nowrap shrink-0 hover:underline underline-offset-4 transition-colors ${
-                isIncognito ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {language === 'vi' ? 'Cách tính điểm' : 'Scoring Guide'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setLanguage((l) => (l === 'vi' ? 'en' : 'vi'))}
-              className={`whitespace-nowrap shrink-0 hover:underline underline-offset-4 transition-colors ${
-                isIncognito ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {language === 'vi' ? 'Tiếng Việt / EN' : 'English / VI'}
-            </button>
-          </nav>
+              {eventConfig.mode === 'BOOTH'
+                ? `${deviceRecord?.attemptsUsed ?? 1}/${totalBoothAllowed}`
+                : 'Free Play'}
+            </span>
+          )}
+        </div>
 
-          {/* Zone 3: Mobile compact utility + Primary New Tower CTA */}
-          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => setAtlasOpen(true)}
-              className={`lg:hidden min-h-[40px] min-w-[34px] sm:min-w-[40px] flex items-center justify-center rounded-lg transition-colors ${
-                isIncognito
-                  ? 'text-slate-300 hover:bg-slate-800'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-              aria-label={language === 'vi' ? 'Bản đồ 7 biểu tượng Đà Nẵng' : 'Da Nang Landmarks Atlas'}
-            >
-              <Map className="h-4 w-4" />
-            </button>
+        <div className="pointer-events-auto relative flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setSoundOpen(false);
+              setAtlasOpen(true);
+            }}
+            className={`min-h-[36px] sm:min-h-[38px] inline-flex items-center gap-1 rounded-full px-2.5 sm:px-3 font-mono-tabular text-[11px] font-bold cursor-pointer ${pillClass}`}
+            aria-label={language === 'vi' ? '7 biểu tượng Đà Nẵng' : 'Da Nang Landmarks Atlas'}
+          >
+            <Map className="h-3.5 w-3.5 text-[#4285F4]" />
+            <span>{unlockedLandmarkIds.length}/7</span>
+          </button>
 
-            <button
-              type="button"
-              onClick={handleToggleMute}
-              className={`lg:hidden min-h-[40px] min-w-[34px] sm:min-w-[40px] flex items-center justify-center rounded-lg transition-colors ${
-                isIncognito
-                  ? 'text-slate-300 hover:bg-slate-800'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-              aria-label={isMuted ? 'Unmute SFX' : 'Mute SFX'}
-            >
-              {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-            </button>
+          <button
+            type="button"
+            onClick={() => setSoundOpen((o) => !o)}
+            className={`lg:hidden min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full cursor-pointer ${
+              soundOpen ? 'devfest-btn-blue' : pillClass
+            }`}
+            aria-label={language === 'vi' ? 'Âm thanh & âm giai' : 'Sound & scale settings'}
+          >
+            {isMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+          </button>
 
-            <button
-              type="button"
-              onClick={() => setLanguage((l) => (l === 'vi' ? 'en' : 'vi'))}
-              className={`lg:hidden min-h-[40px] px-1.5 text-xs font-semibold rounded-lg transition-colors ${
-                isIncognito
-                  ? 'text-slate-300 hover:bg-slate-800'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              {language === 'vi' ? 'VI' : 'EN'}
-            </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSoundOpen(false);
+              setGuideOpen(true);
+            }}
+            className={`min-h-[36px] sm:min-h-[38px] min-w-[36px] sm:min-w-[38px] flex items-center justify-center rounded-full cursor-pointer ${pillClass}`}
+            aria-label={language === 'vi' ? 'Luật chơi & phím tắt' : 'Rules & shortcuts'}
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </button>
 
+          <button
+            type="button"
+            onClick={() => setLanguage((l) => (l === 'vi' ? 'en' : 'vi'))}
+            className={`min-h-[36px] sm:min-h-[38px] rounded-full px-2.5 font-mono-tabular text-[11px] font-bold cursor-pointer ${pillClass}`}
+          >
+            {language === 'vi' ? 'VI' : 'EN'}
+          </button>
+
+          {gameState !== 'TITLE_MENU' && (
             <button
               type="button"
-              onClick={startNewGame}
-              className="game-btn-primary min-h-[38px] sm:min-h-[40px] inline-flex items-center gap-1 sm:gap-1.5 rounded-lg bg-blue-600 px-2.5 sm:px-4 py-1.5 sm:py-2 text-xs font-bold text-white hover:bg-blue-700 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
+              onClick={() => {
+                setGameState('TITLE_MENU');
+                if (deviceId) void refreshBoothSession(deviceId, fpHash);
+              }}
+              className={`min-h-[36px] sm:min-h-[38px] min-w-[36px] sm:min-w-[38px] flex items-center justify-center rounded-full cursor-pointer ${pillClass}`}
+              aria-label={language === 'vi' ? 'Về màn hình chính' : 'Back to menu'}
+              title={language === 'vi' ? 'Về menu' : 'Menu'}
             >
               <RotateCcw className="h-3.5 w-3.5" />
-              <span>{language === 'vi' ? 'Chơi mới' : 'New Tower'}</span>
             </button>
-          </div>
+          )}
+
+          {soundOpen && (
+            <div className="lg:hidden absolute right-0 top-12 z-40 w-[268px] animate-fade-up">
+              <MusicLabPanel
+                language={language}
+                isMuted={isMuted}
+                onToggleMute={handleToggleMute}
+                scale={scale}
+                onChangeScale={handleChangeScale}
+                comboStreak={comboStreak}
+                lastNoteName={lastNoteName}
+                isIncognito={isIncognito}
+              />
+            </div>
+          )}
         </div>
       </header>
 
-      {/* Main Responsive Workspace: Full-flex 100dvh on Mobile, 12-Col Studio on Desktop */}
-      <main className="flex-1 min-h-0 flex flex-col lg:block mx-auto w-full max-w-[1440px] p-2 sm:p-4 lg:px-6 lg:py-5">
-        <div className="flex-1 min-h-0 flex flex-col lg:grid lg:grid-cols-12 lg:gap-5 lg:items-stretch">
-          {/* Dominant Interactive Tower Canvas */}
+      {/* Active Gameplay Top-Center HUD */}
+      {gameState === 'PLAYING' && (
+        <div className="pointer-events-none absolute inset-x-0 top-14 sm:top-16 z-10 flex flex-col items-center text-center px-3">
           <div
-            className={`relative flex-1 min-h-0 lg:col-span-8 lg:h-[calc(100vh-7.2rem)] lg:min-h-[600px] overflow-hidden rounded-2xl border shadow-xs ${
-              isIncognito ? 'border-slate-700/80' : 'border-slate-200'
+            className={`font-display tabular-nums text-5xl sm:text-6xl font-bold tracking-tight leading-none ${
+              isIncognito ? 'devfest-title-shadow-dark text-white' : 'devfest-title-shadow text-[#202124]'
             }`}
           >
-            <TowerCanvas
-              gameState={gameState}
-              gameMode={gameMode}
-              language={language}
-              isIncognito={isIncognito}
-              isPaused={isCanvasPaused}
-              didYouMeanArmed={didYouMeanArmed}
-              onConsumeDidYouMean={consumeDidYouMean}
-              onDropOutcome={handleDropOutcome}
-              onEventStateChange={setEventState}
-              onSelectLandmark={handleOpenLandmarkPopup}
-              onSelectMascot={handleOpenMascotPopup}
-              onStartGame={startNewGame}
-              dropSignal={dropSignal}
-              resetSignal={resetSignal}
-              rescueSignal={rescueSignal}
-            />
+            {score}
+          </div>
 
-            {/* Top-Center Score HUD */}
-            {gameState === 'PLAYING' && (
-              <div className="pointer-events-none absolute inset-x-0 top-3.5 sm:top-6 flex flex-col items-center text-center px-3">
-                <div
-                  className={`font-display tabular-nums text-5xl sm:text-7xl font-extrabold tracking-tight leading-none ${
-                    isIncognito ? 'game-score-text-dark text-white' : 'game-score-text text-slate-900'
-                  }`}
-                >
-                  {score}
-                </div>
-                <div
-                  className={`mt-1.5 flex flex-wrap items-center justify-center gap-1.5 sm:gap-2 font-display text-xs sm:text-sm font-bold tabular-nums tracking-tight ${
-                    isIncognito ? 'text-slate-200' : 'text-slate-700'
-                  }`}
-                >
-                  <span>{language === 'vi' ? `Tầng ${floor}` : `Floor ${floor}`}</span>
-                  <span aria-hidden="true" className="opacity-50">·</span>
-                  <span>{formatAltitude(approxMeters, language)} ASL</span>
-                  {comboStreak > 0 && (
-                    <>
-                      <span aria-hidden="true" className="opacity-50">·</span>
-                      <span
-                        className={
-                          isIncognito ? 'text-sky-400 font-extrabold' : 'text-amber-600 font-extrabold'
-                        }
-                      >
-                        Perfect {comboStreak}x (+{comboStreak >= 5 ? 6 : comboStreak >= 3 ? 5 : comboStreak === 2 ? 4 : 3})
-                      </span>
-                    </>
-                  )}
-                  {isIncognito && (
-                    <>
-                      <span aria-hidden="true" className="opacity-50">·</span>
-                      <span className="text-amber-400 font-extrabold">
-                        Incognito 2x ({incognitoBlocksLeft})
-                      </span>
-                    </>
-                  )}
-                  {eventState.feverBlocksLeft > 0 && (
-                    <>
-                      <span aria-hidden="true" className="opacity-50">·</span>
-                      <span className="text-amber-500 font-extrabold">
-                        Fever 2x ({eventState.feverBlocksLeft})
-                      </span>
-                    </>
-                  )}
-                  {eventState.anchorBlocksLeft > 0 && (
-                    <>
-                      <span aria-hidden="true" className="opacity-50">·</span>
-                      <span className="text-teal-500 font-extrabold">
-                        Anchor ({eventState.anchorBlocksLeft})
-                      </span>
-                    </>
-                  )}
-                  {eventState.stoneShieldCharges > 0 && (
-                    <>
-                      <span aria-hidden="true" className="opacity-50">·</span>
-                      <span className="text-emerald-500 font-extrabold">
-                        Shield x{eventState.stoneShieldCharges}
-                      </span>
-                    </>
-                  )}
-                  {eventState.stormPhase === 'warning' && (
-                    <>
-                      <span aria-hidden="true" className="opacity-50">·</span>
-                      <span className="text-sky-500 font-extrabold animate-pulse">
-                        {language === 'vi' ? 'Gió lốc sắp tới!' : 'Storm incoming!'}
-                      </span>
-                    </>
-                  )}
-                  {eventState.stormPhase === 'active' && (
-                    <>
-                      <span aria-hidden="true" className="opacity-50">·</span>
-                      <span className="text-sky-500 font-extrabold">
-                        Storm ({eventState.stormBlocksLeft})
-                      </span>
-                    </>
-                  )}
-                </div>
-
-                {/* DEVFEST Letter Hunt Progress */}
-                <div className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-slate-200/70 bg-white/75 px-2 py-0.5 backdrop-blur-xs dark:border-slate-700/70 dark:bg-slate-900/60">
-                  {DEVFEST_WORD.split('').map((ch, idx) => {
-                    const collected = idx < eventState.devfestProgress;
-                    const googleColors = ['#4285F4', '#EA4335', '#FBBC04', '#34A853'];
-                    const color = googleColors[idx % googleColors.length];
-                    return (
-                      <span
-                        key={`${ch}-${idx}`}
-                        style={collected ? { backgroundColor: color, color: '#FFFFFF' } : undefined}
-                        className={`inline-flex h-4 w-4 items-center justify-center rounded-sm font-mono-tabular text-[10px] font-extrabold transition-colors ${
-                          collected
-                            ? 'shadow-2xs'
-                            : isIncognito
-                              ? 'bg-slate-800 text-slate-500'
-                              : 'bg-slate-200/80 text-slate-400'
-                        }`}
-                      >
-                        {ch}
-                      </span>
-                    );
-                  })}
-                  {eventState.devfestCycles > 0 && (
-                    <span className="ml-0.5 font-mono-tabular text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                      x{eventState.devfestCycles}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Non-interactive Milestone / Power-Up Toast during gameplay */}
-            {activeToast && gameState === 'PLAYING' && (
-              <div
-                aria-live="polite"
-                className={`pointer-events-none absolute top-[90px] left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] max-w-[310px] sm:left-auto sm:translate-x-0 sm:top-5 sm:right-5 sm:w-auto sm:max-w-xs rounded-xl border p-2.5 sm:p-3 text-left shadow-md transition-all ${
-                  isIncognito
-                    ? 'border-slate-700 bg-[#20232A]/95 text-slate-100'
-                    : 'border-slate-200 bg-white/95 text-slate-900'
-                }`}
-              >
-                <div className="flex items-center gap-2.5">
-                  {activeToast.landmarkId ? (
-                    <DaNangLandmarkModel
-                      id={activeToast.landmarkId}
-                      className="h-11 w-14 shrink-0"
-                    />
-                  ) : (
-                    <MapPin
-                      className="h-4 w-4 shrink-0"
-                      style={{ color: activeToast.accent || '#2563EB' }}
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <p className="font-display text-xs font-bold leading-snug truncate">
-                      {activeToast.title}
-                    </p>
-                    <p
-                      className={`mt-0.5 font-sans text-[11px] leading-snug line-clamp-2 ${
-                        isIncognito ? 'text-slate-300' : 'text-slate-600'
-                      }`}
-                    >
-                      {activeToast.subtitle}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Title Menu Overlay */}
-            {gameState === 'TITLE_MENU' && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-start pt-4 sm:pt-10 px-3.5 sm:px-5 text-center">
-                <div className="pointer-events-auto max-w-md w-full rounded-2xl border border-slate-200/85 bg-white/88 backdrop-blur-sm px-4 py-4 sm:px-6 sm:py-5 shadow-sm">
-                  <button
-                    type="button"
-                    onClick={handleOpenMascotPopup}
-                    className="mx-auto inline-flex items-center gap-2 rounded-xl px-2.5 py-1 hover:bg-slate-100/80 transition-colors cursor-pointer"
-                  >
-                    <GdgocMascotSticker className="h-9 w-9 shrink-0" />
-                    <span className="font-display text-xs sm:text-sm font-bold tracking-tight">
-                      <span className="text-[#4285F4]">G</span>
-                      <span className="text-[#EA4335]">D</span>
-                      <span className="text-[#FBBC04]">G</span>
-                      <span className="text-[#34A853]">o</span>
-                      <span className="text-[#4285F4]">C</span>{' '}
-                      <span className="text-slate-800">DUT</span>{' '}
-                      <span className="text-slate-400 font-normal">×</span>{' '}
-                      <span className="text-blue-600">
-                        {language === 'vi' ? 'Đà Nẵng Landmarks' : 'Da Nang Landmarks'}
-                      </span>
-                    </span>
-                  </button>
-                  <h1 className="mt-1.5 font-display text-3xl sm:text-5xl font-extrabold tracking-tight text-slate-900 text-balance leading-[1.06]">
-                    <span className="text-[#4285F4]">{'{'}</span> StackLab{' '}
-                    <span className="text-[#EA4335]">{'}'}</span>
-                    <span className="block text-blue-600">Đà Nẵng</span>
-                  </h1>
-                  <div
-                    className="mx-auto mt-2.5 grid h-1 w-24 grid-cols-4 overflow-hidden rounded-full"
-                    aria-hidden="true"
-                  >
-                    <span className="bg-[#4285F4]" />
-                    <span className="bg-[#EA4335]" />
-                    <span className="bg-[#FBBC04]" />
-                    <span className="bg-[#34A853]" />
-                  </div>
-                  <p className="mt-2.5 text-xs sm:text-sm leading-relaxed text-slate-600">
-                    {language === 'vi'
-                      ? 'Chạm màn hình để nhảy tháp cùng rồng vàng 3D GDGoC DUT, nghe âm thanh nhảy bậc vui tai và chạm sticker để xem chi tiết!'
-                      : 'Tap to stack and hop upward with the 3D GDGoC DUT golden dragon mascot, enjoy bouncy jump SFX, and tap stickers to inspect!'}
-                  </p>
-
-                  <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={startNewGame}
-                      className="game-btn-primary min-h-[44px] rounded-xl bg-blue-600 px-5 sm:px-6 py-2.5 font-display text-sm sm:text-base font-bold text-white hover:bg-blue-700 cursor-pointer"
-                    >
-                      {language === 'vi' ? 'Bắt đầu xây tháp' : 'Start Building'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAtlasOpen(true)}
-                      className="game-btn-secondary min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2.5 font-display text-sm font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      {language === 'vi' ? '7 Biểu tượng ĐN' : '7 Da Nang Stickers'}
-                    </button>
-                  </div>
-
-                  <p className="mt-2.5 font-sans text-xs font-semibold tabular-nums text-slate-500">
-                    {language === 'vi'
-                      ? `Kỷ lục: ${bestScore} · Chạm màn hình hoặc nhấn Space`
-                      : `Highest score: ${bestScore} · Tap or press Spacebar`}
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {/* Game Over Overlay */}
-            {gameState === 'GAME_OVER' && (
-              <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-start pt-4 sm:pt-10 px-3.5 sm:px-5 pb-3 text-center overflow-y-auto">
-                <div className="pointer-events-auto max-w-sm w-full rounded-2xl border border-slate-200/85 bg-white/90 backdrop-blur-sm px-4 py-4 sm:px-6 sm:py-5 shadow-sm">
-                  <div className="game-score-text font-display tabular-nums text-5xl sm:text-7xl font-extrabold tracking-tight text-slate-900 leading-none">
-                    {score}
-                  </div>
-                  <h2 className="mt-1 font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
-                    Game Over
-                  </h2>
-                  <p className="mt-1 font-display text-sm sm:text-base font-bold tabular-nums text-slate-700">
-                    {language === 'vi'
-                      ? `Điểm cao nhất: ${bestScore}`
-                      : `Highest score: ${bestScore}`}
-                  </p>
-
-                  <div className="mt-1.5 flex items-center justify-center gap-2 font-sans text-xs font-semibold tabular-nums text-slate-500">
-                    <span>
-                      {language === 'vi'
-                        ? `${formatAltitude(approxMeters, 'vi', true)} (${floor} tầng)`
-                        : `${formatAltitude(approxMeters, 'en', true)} (${floor} floors)`}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>Max {maxComboRun}x</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{perfectCountRun} Perfect</span>
-                  </div>
-
-                  {currentLandmark && (
-                    <button
-                      type="button"
-                      onClick={() => handleOpenLandmarkPopup(currentLandmark)}
-                      className="mt-3 w-full flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50/90 p-2.5 text-left hover:bg-slate-100/80 transition-colors cursor-pointer"
-                    >
-                      <DaNangLandmarkModel
-                        id={currentLandmark.id}
-                        className="h-12 w-14 shrink-0"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 font-display text-xs sm:text-sm font-bold text-slate-900">
-                          <Award
-                            className="h-3.5 w-3.5 shrink-0"
-                            style={{ color: currentLandmark.accentHex }}
-                          />
-                          <span className="truncate">
-                            {language === 'vi' ? currentLandmark.nameVi : currentLandmark.nameEn}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 text-[11px] font-medium text-slate-500">
-                          {language === 'vi'
-                            ? 'Chạm để xem chi tiết địa danh'
-                            : 'Tap to view landmark details'}
-                        </p>
-                      </div>
-                    </button>
-                  )}
-
-                  {deathRescueCharges > 0 && (
-                    <button
-                      type="button"
-                      onClick={rescueWithAutoCorrect}
-                      className="game-btn-primary mt-3.5 w-full min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 py-2.5 font-display text-sm sm:text-base font-bold text-white hover:bg-blue-700 cursor-pointer"
-                    >
-                      <Search className="h-4 w-4 shrink-0" />
-                      <span>
-                        {language === 'vi'
-                          ? 'Cứu tháp Auto-Correct (1/1)'
-                          : 'Auto-Correct Rescue (1/1)'}
-                      </span>
-                    </button>
-                  )}
-
-                  <div className={`${deathRescueCharges > 0 ? 'mt-2.5' : 'mt-3.5'} flex items-center justify-center gap-2.5`}>
-                    <button
-                      type="button"
-                      onClick={startNewGame}
-                      className={`${
-                        deathRescueCharges > 0
-                          ? 'game-btn-secondary border border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                          : 'game-btn-primary bg-blue-600 text-white hover:bg-blue-700'
-                      } min-h-[44px] flex-1 rounded-xl px-4 py-2.5 font-display text-sm sm:text-base font-bold cursor-pointer`}
-                    >
-                      {language === 'vi' ? 'Chơi lại ngay' : 'Play Again'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAtlasOpen(true)}
-                      className="game-btn-secondary min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2.5 font-display text-sm font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      {language === 'vi' ? 'Xem địa danh' : 'Landmarks'}
-                    </button>
-                  </div>
-                </div>
-              </div>
+          <div
+            className={`mt-1.5 inline-flex flex-wrap items-center justify-center gap-x-2 gap-y-0.5 rounded-full px-3 py-0.5 font-mono-tabular text-[11px] font-bold ${
+              isIncognito ? 'bg-[#0D1322]/60 text-[#E8EAED]' : 'bg-white/75 text-[#202124]'
+            }`}
+          >
+            <span>{language === 'vi' ? `Tầng ${floor}` : `Floor ${floor}`}</span>
+            <span aria-hidden="true" className="opacity-40">·</span>
+            <span>{formatAltitude(approxMeters, language)} ASL</span>
+            {comboStreak > 0 && (
+              <>
+                <span aria-hidden="true" className="opacity-40">·</span>
+                <span className="text-[#4285F4]">Perfect {comboStreak}x</span>
+              </>
             )}
           </div>
 
-          {/* Mobile Thumb-Zone Bottom Bar (< 1024px) — Compact & Ergonomic 44px+ Hitboxes */}
-          <div
-            className={`lg:hidden shrink-0 mt-1.5 grid grid-cols-3 gap-1.5 rounded-2xl border p-1.5 transition-colors ${
-              isIncognito
-                ? 'border-slate-800 bg-[#181A20]'
-                : 'border-slate-200 bg-white'
+          {/* Tactile 7-Tile Google DEVFEST Progress Bar */}
+          <div className={`mt-2 inline-flex items-center gap-1 rounded-full px-2.5 py-1 ${pillClass}`}>
+            {DEVFEST_WORD.split('').map((ch, idx) => {
+              const collected = idx < eventState.devfestProgress;
+              const googleColor = DEVFEST_GOOGLE_COLORS[idx % DEVFEST_GOOGLE_COLORS.length];
+              return (
+                <span
+                  key={`${ch}-${idx}`}
+                  style={collected ? { backgroundColor: googleColor, color: '#FFFFFF' } : undefined}
+                  className={`inline-flex h-4 w-4 items-center justify-center rounded-sm font-mono-tabular text-[9.5px] font-bold transition-colors ${
+                    collected
+                      ? 'border border-[#202124]'
+                      : isIncognito
+                        ? 'bg-[#0D1322] text-[#9AA0A6]'
+                        : 'bg-[#F1F3F4] text-[#5F6368]'
+                  }`}
+                >
+                  {ch}
+                </span>
+              );
+            })}
+            {eventState.devfestCycles > 0 && (
+              <span className="ml-0.5 font-mono-tabular text-[10px] font-bold text-[#34A853]">
+                ×{eventState.devfestCycles}
+              </span>
+            )}
+          </div>
+
+          {/* Active Event Status Chips */}
+          {(isIncognito ||
+            eventState.feverBlocksLeft > 0 ||
+            eventState.anchorBlocksLeft > 0 ||
+            eventState.stoneShieldCharges > 0 ||
+            eventState.stormPhase !== 'idle') && (
+            <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
+              {isIncognito && (
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-tabular text-[10px] font-bold ${pillClass}`}>
+                  <span className="h-2 w-2 rounded-full bg-[#4285F4]" />
+                  Incognito 2x ({incognitoBlocksLeft})
+                </span>
+              )}
+              {eventState.feverBlocksLeft > 0 && (
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-tabular text-[10px] font-bold ${pillClass}`}>
+                  <span className="h-2 w-2 rounded-full bg-[#FBBC04]" />
+                  Fever 1.5x ({eventState.feverBlocksLeft})
+                </span>
+              )}
+              {eventState.anchorBlocksLeft > 0 && (
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-tabular text-[10px] font-bold ${pillClass}`}>
+                  <span className="h-2 w-2 rounded-full bg-[#34A853]" />
+                  Anchor ({eventState.anchorBlocksLeft})
+                </span>
+              )}
+              {eventState.stoneShieldCharges > 0 && (
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-tabular text-[10px] font-bold ${pillClass}`}>
+                  <span className="h-2 w-2 rounded-full bg-[#EA4335]" />
+                  Guard ×{eventState.stoneShieldCharges}
+                </span>
+              )}
+              {eventState.stormPhase === 'warning' && (
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-tabular text-[10px] font-bold animate-pulse ${pillClass}`}>
+                  <span className="h-2 w-2 rounded-full bg-[#4285F4]" />
+                  {language === 'vi' ? 'Gió lốc sắp tới' : 'Storm incoming'}
+                </span>
+              )}
+              {eventState.stormPhase === 'active' && (
+                <span className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-mono-tabular text-[10px] font-bold ${pillClass}`}>
+                  <span className="h-2 w-2 rounded-full bg-[#4285F4]" />
+                  Storm ({eventState.stormBlocksLeft})
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Toast Notification */}
+      {activeToast && gameState === 'PLAYING' && (
+        <div
+          aria-live="polite"
+          className={`pointer-events-none absolute bottom-[86px] left-1/2 -translate-x-1/2 lg:bottom-auto lg:left-auto lg:translate-x-0 lg:top-18 lg:right-6 z-20 w-[calc(100%-1.5rem)] max-w-[290px] rounded-2xl p-2.5 sm:p-3 text-left animate-fade-up ${cardClass}`}
+        >
+          <div className="flex items-center gap-2.5">
+            {activeToast.landmarkId ? (
+              <DaNangLandmarkModel id={activeToast.landmarkId} className="h-10 w-13 shrink-0" />
+            ) : (
+              <MapPin
+                className="h-4 w-4 shrink-0"
+                style={{ color: activeToast.accent || '#4285F4' }}
+              />
+            )}
+            <div className="min-w-0">
+              <p className="font-display text-xs font-bold leading-snug truncate">
+                {activeToast.title}
+              </p>
+              <p
+                className={`mt-0.5 text-[11px] leading-snug line-clamp-2 ${
+                  isIncognito ? 'text-[#9AA0A6]' : 'text-[#5F6368]'
+                }`}
+              >
+                {activeToast.subtitle}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bold DevFest 2026 Title Screen with Kahoot-Style Entry */}
+      {gameState === 'TITLE_MENU' && (
+        <div className="pointer-events-none absolute inset-x-0 top-14 sm:top-16 z-10 flex flex-col items-center px-4 text-center animate-fade-up">
+          <button
+            type="button"
+            onClick={handleOpenMascotPopup}
+            className="devfest-btn-yellow pointer-events-auto inline-flex items-center gap-2 rounded-full pl-1.5 pr-3.5 py-1 max-w-full cursor-pointer"
+          >
+            <GdgocMascotSticker className="h-6 w-6 sm:h-7 sm:w-7 shrink-0" />
+            <span className="hidden sm:inline font-mono-tabular text-[10.5px] font-bold tracking-wide">
+              DEVFEST GDG CLOUD DA NANG × GDGoC DUT 2026
+            </span>
+            <span className="sm:hidden font-mono-tabular text-[10px] font-bold tracking-wide truncate">
+              GDG CLOUD ĐN × GDGoC DUT 2026
+            </span>
+          </button>
+
+          <h1
+            className={`mt-3 font-display text-3xl min-[400px]:text-4xl sm:text-6xl font-bold tracking-tight leading-[1.02] ${
+              isIncognito ? 'devfest-title-shadow-dark text-white' : 'devfest-title-shadow text-[#202124]'
             }`}
           >
-            <button
-              type="button"
-              onClick={armDidYouMean}
-              disabled={gameState !== 'PLAYING' || (didYouMeanCharges <= 0 && !didYouMeanArmed)}
-              className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 font-display text-xs font-bold tabular-nums transition-colors ${
-                didYouMeanArmed
-                  ? 'bg-blue-600 text-white'
-                  : isIncognito
-                    ? 'bg-slate-800 text-slate-200 disabled:opacity-40'
-                    : 'bg-slate-100 text-slate-800 disabled:opacity-40'
-              }`}
-            >
-              <Search className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">
-                {didYouMeanArmed
-                  ? 'Perfect!'
-                  : didYouMeanCharges > 0
-                    ? 'Auto 1x'
+            STACKLAB{' '}
+            <span className={isIncognito ? 'text-[#8AB4F8]' : 'text-[#4285F4]'}>ĐÀ NẴNG</span>
+          </h1>
+
+          {/* Event Session Status Badge */}
+          <div
+            className={`mt-2 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 font-mono-tabular text-[10.5px] font-bold ${
+              eventConfig.mode === 'BOOTH'
+                ? 'bg-[#202124] text-[#FBBC04]'
+                : 'bg-[#34A853] text-white'
+            }`}
+          >
+            <span>
+              {eventConfig.mode === 'BOOTH'
+                ? language === 'vi'
+                  ? `Booth nhận quà · Còn ${attemptsRemaining}/${totalBoothAllowed} lượt`
+                  : `Booth Gift Mode · ${attemptsRemaining}/${totalBoothAllowed} runs left`
+                : language === 'vi'
+                  ? 'Chế độ tự do (Sau 15h) · Không giới hạn · Không quà'
+                  : 'Free Play · Unlimited · No Prizes'}
+            </span>
+          </div>
+
+          {/* If device exhausted 3/3 Booth runs or already claimed, show live verification ticket */}
+          {isBoothLocked && deviceRecord ? (
+            <div className="pointer-events-auto mt-3.5 w-full max-w-[330px] space-y-2.5">
+              <div className={`rounded-3xl p-4 ${cardClass}`}>
+                <ClaimTicketCard
+                  device={deviceRecord}
+                  config={eventConfig}
+                  language={language}
+                  isIncognito={isIncognito}
+                />
+                <p className="mt-2.5 text-xs font-medium text-[#5F6368] dark:text-[#9AA0A6]">
+                  {deviceRecord.claimed
+                    ? language === 'vi'
+                      ? 'Thiết bị đã xác nhận nhận quà tại booth.'
+                      : 'Prize claimed for this device.'
                     : language === 'vi'
-                      ? 'Đã dùng'
-                      : 'Used 0/1'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={activateIncognito}
-              disabled={gameState !== 'PLAYING' || isIncognito || incognitoCharges <= 0}
-              className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 font-display text-xs font-bold tabular-nums transition-colors ${
-                isIncognito
-                  ? 'bg-sky-500 text-slate-950'
-                  : isIncognito
-                    ? 'bg-slate-800 text-slate-200 disabled:opacity-40'
-                    : 'bg-slate-100 text-slate-800 disabled:opacity-40'
-              }`}
-            >
-              <EyeOff className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">
-                {isIncognito ? `2x (${incognitoBlocksLeft})` : `Ẩn danh x${incognitoCharges}`}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              disabled={gameState === 'PLAYING'}
-              onClick={() => {
-                if (gameState === 'PLAYING') return;
-                if (nextLandmark) handleOpenLandmarkPopup(nextLandmark);
-                else setAtlasOpen(true);
-              }}
-              className={`min-h-[44px] flex items-center justify-center gap-1.5 rounded-xl px-2 py-1.5 font-display text-xs font-bold tabular-nums transition-colors ${
-                isIncognito
-                  ? 'bg-slate-800 text-sky-400'
-                  : 'bg-blue-50 text-blue-700'
-              } ${gameState === 'PLAYING' ? 'cursor-default' : 'cursor-pointer'}`}
-            >
-              <Map className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">
-                {nextLandmark
-                  ? `T${nextLandmark.floor} · ${formatAltitude(nextLandmark.altitudeMeters, language)}`
-                  : `${unlockedLandmarkIds.length}/7`}
-              </span>
-            </button>
-          </div>
-
-          {/* Desktop Right Studio Rail (>= 1024px) */}
-          <aside className="hidden lg:flex lg:col-span-4 flex-col gap-4">
-            {/* 1. Da Nang Landmarks Tracker */}
-            <section
-              className={`rounded-xl border p-4 transition-colors ${
-                isIncognito
-                  ? 'border-slate-700/80 bg-[#20232A] text-slate-100'
-                  : 'border-slate-200 bg-white text-slate-900'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Compass className={`h-4 w-4 ${isIncognito ? 'text-sky-400' : 'text-blue-600'}`} />
-                  <h2 className="font-display text-sm font-semibold">
-                    {language === 'vi' ? 'Độ cao & Biểu tượng Đà Nẵng' : 'Da Nang Altitude Signatures'}
-                  </h2>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setAtlasOpen(true)}
-                  className={`text-xs font-medium hover:underline underline-offset-4 ${
-                    isIncognito ? 'text-sky-400' : 'text-blue-600'
+                      ? 'Đã dùng hết lượt trên thiết bị — đưa mã trên cho BTC kiểm tra nhé!'
+                      : 'All runs used — show this live code to organizers!'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAtlasOpen(true)}
+                className={`${pillClass} min-h-[42px] rounded-full px-5 py-2 text-xs font-bold cursor-pointer`}
+              >
+                {language === 'vi' ? '7 Địa danh Đà Nẵng' : '7 Da Nang Landmarks'}
+              </button>
+            </div>
+          ) : (
+            <div className="pointer-events-auto mt-3 w-full max-w-[330px] flex flex-col items-center gap-2.5">
+              {/* Kahoot-style Nickname Input (+ optional Free Play Access Code) */}
+              <div className="w-full space-y-2">
+                <input
+                  ref={nicknameInputRef}
+                  type="text"
+                  maxLength={28}
+                  value={nickname}
+                  onChange={(e) => {
+                    setNickname(e.target.value);
+                    if (startError) setStartError('');
+                  }}
+                  placeholder={
+                    language === 'vi' ? 'Nhập tên của bạn (như Kahoot)...' : 'Enter your nickname...'
+                  }
+                  className={`w-full min-h-[44px] rounded-full border-2 px-4 text-center text-sm font-bold transition-colors focus:outline-none ${
+                    isIncognito
+                      ? 'border-[#9AA0A6] bg-[#1B2232] text-white placeholder:text-[#9AA0A6]'
+                      : 'border-[#202124] bg-white text-[#202124] placeholder:text-[#5F6368]'
                   }`}
-                >
-                  {unlockedLandmarkIds.length}/{DANANG_LANDMARKS.length}{' '}
-                  {language === 'vi' ? 'mở khóa' : 'unlocked'}
-                </button>
+                />
+
+                {eventConfig.mode === 'FREE_PLAY' && eventConfig.requiresAccessCode && (
+                  <input
+                    type="text"
+                    maxLength={24}
+                    value={accessCode}
+                    onChange={(e) => {
+                      setAccessCode(e.target.value);
+                      if (startError) setStartError('');
+                    }}
+                    placeholder={
+                      language === 'vi' ? 'Nhập mã vào chơi...' : 'Enter Free Play code...'
+                    }
+                    className={`w-full min-h-[40px] rounded-full border-2 px-4 text-center font-mono-tabular text-xs font-bold uppercase focus:outline-none ${
+                      isIncognito
+                        ? 'border-[#9AA0A6] bg-[#1B2232] text-white placeholder:text-[#9AA0A6]'
+                        : 'border-[#202124] bg-white text-[#202124] placeholder:text-[#5F6368]'
+                    }`}
+                  />
+                )}
+
+                {startError && (
+                  <p className="rounded-full bg-[#EA4335] px-3 py-1 text-[11px] font-bold text-white">
+                    {startError}
+                  </p>
+                )}
               </div>
 
-              <div
-                className={`mt-3 grid grid-cols-2 gap-1 rounded-lg p-1 ${
-                  isIncognito ? 'bg-slate-900/70' : 'bg-slate-100'
-                }`}
-              >
+              {/* Mode Switch */}
+              <div className={`inline-flex items-center gap-1 rounded-full p-1 ${pillClass}`}>
                 <button
                   type="button"
                   onClick={() => setGameMode('DANANG')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                    gameMode === 'DANANG'
-                      ? isIncognito
-                        ? 'bg-slate-700 text-white'
-                        : 'bg-white text-slate-900 shadow-xs'
-                      : isIncognito
-                        ? 'text-slate-400 hover:text-slate-200'
-                        : 'text-slate-600 hover:text-slate-900'
+                  className={`min-h-[30px] rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                    gameMode === 'DANANG' ? 'bg-[#4285F4] text-white' : 'opacity-70 hover:opacity-100'
                   }`}
                 >
                   {language === 'vi' ? 'Đà Nẵng Landmarks' : 'Da Nang Landmarks'}
@@ -1064,234 +1135,353 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setGameMode('CLASSIC')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
-                    gameMode === 'CLASSIC'
-                      ? isIncognito
-                        ? 'bg-slate-700 text-white'
-                        : 'bg-white text-slate-900 shadow-xs'
-                      : isIncognito
-                        ? 'text-slate-400 hover:text-slate-200'
-                        : 'text-slate-600 hover:text-slate-900'
+                  className={`min-h-[30px] rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                    gameMode === 'CLASSIC' ? 'bg-[#4285F4] text-white' : 'opacity-70 hover:opacity-100'
                   }`}
                 >
-                  {language === 'vi' ? 'Cổ điển (Endless)' : 'Classic Endless'}
+                  {language === 'vi' ? 'Cổ điển' : 'Classic'}
                 </button>
               </div>
 
-              {gameMode === 'DANANG' ? (
-                <div className="mt-3.5">
-                  {nextLandmark ? (
-                    <button
-                      type="button"
-                      disabled={gameState === 'PLAYING'}
-                      onClick={() => {
-                        if (gameState !== 'PLAYING') handleOpenLandmarkPopup(nextLandmark);
-                      }}
-                      className={`w-full flex items-center gap-3 rounded-xl p-2 -mx-2 text-left transition-colors ${
-                        gameState === 'PLAYING'
-                          ? 'cursor-default'
-                          : isIncognito
-                            ? 'hover:bg-slate-800/70 cursor-pointer'
-                            : 'hover:bg-slate-50 cursor-pointer'
-                      }`}
-                    >
-                      <DaNangLandmarkModel
-                        id={nextLandmark.id}
-                        className="h-14 w-18 shrink-0"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className={isIncognito ? 'text-slate-400' : 'text-slate-500'}>
-                            {gameState === 'PLAYING'
-                              ? language === 'vi'
-                                ? 'Mốc tiếp theo'
-                                : 'Next landmark'
-                              : language === 'vi'
-                                ? 'Mốc tiếp theo (bấm xem)'
-                                : 'Next (tap to view)'}
-                          </span>
-                          <span className="font-display font-bold tabular-nums">
-                            {language === 'vi' ? `Tầng ${nextLandmark.floor}` : `F${nextLandmark.floor}`} · {formatAltitude(nextLandmark.altitudeMeters, language)}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 font-display text-sm font-bold truncate">
-                          {language === 'vi' ? nextLandmark.nameVi : nextLandmark.nameEn}
-                        </p>
-                        <div
-                          className={`mt-2 h-1.5 w-full overflow-hidden rounded-full ${
-                            isIncognito ? 'bg-slate-800' : 'bg-slate-100'
-                          }`}
-                        >
-                          <div
-                            className="h-full transition-all duration-200"
-                            style={{
-                              width: `${altitudeProgress}%`,
-                              backgroundColor: nextLandmark.accentHex,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    </button>
-                  ) : (
-                    <div className="mt-1 text-xs leading-relaxed">
-                      <p className="font-display text-sm font-bold text-emerald-500">
-                        {language === 'vi'
-                          ? 'Đã chinh phục toàn bộ 7 biểu tượng Đà Nẵng!'
-                          : 'All 7 Da Nang Signatures Conquered!'}
-                      </p>
-                      <p className={isIncognito ? 'text-slate-400 mt-1' : 'text-slate-500 mt-1'}>
-                        {language === 'vi'
-                          ? 'Tháp của bạn đang vươn cao vượt mốc 1.414m so với mực nước biển trên đỉnh Bà Nà.'
-                          : 'Your tower now rises past 1,414m above sea level over Ba Na Hills.'}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <p
-                  className={`mt-3 text-xs leading-relaxed ${
-                    isIncognito ? 'text-slate-400' : 'text-slate-500'
-                  }`}
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={isStarting}
+                  onClick={() => void startNewGame()}
+                  className="devfest-btn-blue min-h-[44px] rounded-full px-6 py-2.5 text-sm font-bold cursor-pointer disabled:opacity-60"
                 >
-                  {language === 'vi'
-                    ? 'Chế độ tối giản tập trung hoàn toàn vào phản xạ thả khối và chuỗi âm thanh Perfect.'
-                    : 'Minimalist focus mode with pure block timing and Perfect combo chimes.'}
-                </p>
-              )}
-            </section>
+                  {isStarting
+                    ? language === 'vi'
+                      ? 'Đang vào...'
+                      : 'Starting...'
+                    : language === 'vi'
+                      ? 'Bắt đầu xây tháp'
+                      : 'Start stacking'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAtlasOpen(true)}
+                  className={`${pillClass} min-h-[44px] rounded-full px-4 py-2.5 text-sm font-bold cursor-pointer`}
+                >
+                  {language === 'vi' ? '7 Địa danh' : '7 Landmarks'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
-            {/* 2. Google Easter Eggs Power-Ups */}
-            <section
-              className={`rounded-xl border p-4 transition-colors ${
-                isIncognito
-                  ? 'border-slate-700/80 bg-[#20232A] text-slate-100'
-                  : 'border-slate-200 bg-white text-slate-900'
+      {/* Game Over Overlay */}
+      {gameState === 'GAME_OVER' && (
+        <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-start pt-14 sm:pt-20 px-4 pb-8 text-center overflow-y-auto animate-fade-up">
+          <div className={`pointer-events-auto max-w-sm w-full rounded-3xl p-5 sm:p-6 ${cardClass}`}>
+            <p
+              className={`font-mono-tabular text-[10.5px] font-bold uppercase tracking-[0.14em] ${
+                isIncognito ? 'text-[#9AA0A6]' : 'text-[#5F6368]'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Layers className={`h-4 w-4 ${isIncognito ? 'text-sky-400' : 'text-blue-600'}`} />
-                  <h2 className="font-display text-sm font-bold">
-                    Google Easter Eggs
-                  </h2>
+              Game Over · {language === 'vi' ? `Kỷ lục máy ${bestScore}` : `Local Best ${bestScore}`}
+            </p>
+            <div className="mt-1 font-display tabular-nums text-5xl sm:text-6xl font-bold tracking-tight leading-none">
+              {score}
+            </div>
+
+            <div
+              className={`mt-2 flex items-center justify-center gap-2 font-mono-tabular text-[11px] font-semibold ${
+                isIncognito ? 'text-[#9AA0A6]' : 'text-[#5F6368]'
+              }`}
+            >
+              <span>
+                {formatAltitude(approxMeters, language)} ASL ({floor}F)
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>Max {maxComboRun}x</span>
+              <span aria-hidden="true">·</span>
+              <span>{perfectCountRun} Perfect</span>
+            </div>
+
+            {/* Booth Mode Verification Ticket */}
+            {eventConfig.mode === 'BOOTH' && deviceRecord && (
+              <div className="mt-3.5">
+                <ClaimTicketCard
+                  device={deviceRecord}
+                  config={eventConfig}
+                  language={language}
+                  isIncognito={isIncognito}
+                />
+              </div>
+            )}
+
+            {currentLandmark && (
+              <button
+                type="button"
+                onClick={() => handleOpenLandmarkPopup(currentLandmark)}
+                className={`mt-3 w-full flex items-center gap-3 rounded-2xl border-2 p-2.5 text-left transition-colors cursor-pointer ${
+                  isIncognito
+                    ? 'border-[#3C4043] bg-[#0D1322] hover:bg-[#172238]'
+                    : 'border-[#202124] bg-[#EEF4FE] hover:bg-[#E1EDFE]'
+                }`}
+              >
+                <DaNangLandmarkModel id={currentLandmark.id} className="h-10 w-13 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 font-display text-xs font-bold">
+                    <Award
+                      className="h-3.5 w-3.5 shrink-0"
+                      style={{ color: currentLandmark.accentHex }}
+                    />
+                    <span className="truncate">
+                      {language === 'vi' ? currentLandmark.nameVi : currentLandmark.nameEn}
+                    </span>
+                  </div>
+                  <p
+                    className={`mt-0.5 font-mono-tabular text-[10px] ${
+                      isIncognito ? 'text-[#9AA0A6]' : 'text-[#5F6368]'
+                    }`}
+                  >
+                    {language === 'vi' ? 'Chạm xem chi tiết' : 'Tap to inspect'}
+                  </p>
                 </div>
-                <span
-                  className={`font-sans text-xs font-semibold tabular-nums ${
-                    isIncognito ? 'text-slate-400' : 'text-slate-500'
-                  }`}
-                >
-                  {language === 'vi' ? 'Phím Q / E' : 'Keys Q / E'}
+              </button>
+            )}
+
+            {/* Death Rescue ONLY allowed in FREE_PLAY mode */}
+            {eventConfig.mode === 'FREE_PLAY' && deathRescueCharges > 0 && (
+              <button
+                type="button"
+                onClick={rescueWithAutoCorrect}
+                className="devfest-btn-blue mt-3.5 w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-full px-4 py-2.5 text-sm font-bold cursor-pointer"
+              >
+                <Search className="h-4 w-4 shrink-0" />
+                <span>
+                  {language === 'vi'
+                    ? 'Cứu tháp Auto-Correct (1/1)'
+                    : 'Auto-Correct Rescue (1/1)'}
                 </span>
-              </div>
+              </button>
+            )}
 
-              <div className="mt-3 space-y-2.5">
+            <div className="mt-3.5 flex items-center gap-2">
+              {!isBoothLocked ? (
                 <button
                   type="button"
-                  onClick={armDidYouMean}
-                  disabled={gameState !== 'PLAYING' || (didYouMeanCharges <= 0 && !didYouMeanArmed)}
-                  className={`w-full min-h-[44px] rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600 ${
-                    didYouMeanArmed
-                      ? 'border-blue-500 bg-blue-50/90 text-slate-900 dark:bg-blue-950/60 dark:text-white'
-                      : isIncognito
-                        ? 'border-slate-700 bg-slate-800/60 hover:bg-slate-800 disabled:opacity-45'
-                        : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100 disabled:opacity-45'
-                  }`}
+                  disabled={isStarting}
+                  onClick={() => void startNewGame()}
+                  className={`${
+                    eventConfig.mode === 'FREE_PLAY' && deathRescueCharges > 0
+                      ? pillClass
+                      : 'devfest-btn-blue'
+                  } min-h-[44px] flex-1 rounded-full px-4 py-2.5 text-sm font-bold cursor-pointer`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Search className="h-4 w-4 shrink-0 text-blue-600" />
-                      <span className="font-display text-xs font-bold truncate">
-                        <span className="text-blue-600">Auto-Correct</span>{' '}
-                        <span className="font-sans font-semibold text-slate-500">
-                          · {language === 'vi' ? '1 lần/ván' : '1x/run'}
-                        </span>
-                      </span>
-                    </div>
-                    <span className="font-sans tabular-nums text-xs font-bold shrink-0">
-                      {didYouMeanArmed
-                        ? language === 'vi'
-                          ? 'Đang bật'
-                          : 'Armed'
-                        : didYouMeanCharges > 0
-                          ? '1/1'
-                          : language === 'vi'
-                            ? 'Đã dùng'
-                            : '0/1'}
-                    </span>
-                  </div>
-                  <p
-                    className={`mt-1 text-[11px] leading-snug ${
-                      didYouMeanArmed
-                        ? 'text-blue-800 dark:text-sky-200'
-                        : isIncognito
-                          ? 'text-slate-400'
-                          : 'text-slate-500'
-                    }`}
-                  >
-                    {language === 'vi'
-                      ? 'Dùng đúng 1 lần mỗi lượt chơi: tự căn thẳng cú thả tiếp thành Perfect & nới rộng khối.'
-                      : 'Strictly 1 use per run: snaps your next drop to Perfect & widens the block.'}
-                  </p>
+                  {eventConfig.mode === 'BOOTH'
+                    ? language === 'vi'
+                      ? `Chơi lượt tiếp (còn ${attemptsRemaining})`
+                      : `Next run (${attemptsRemaining} left)`
+                    : language === 'vi'
+                      ? 'Chơi lại'
+                      : 'Play again'}
                 </button>
-
+              ) : (
                 <button
                   type="button"
-                  onClick={activateIncognito}
-                  disabled={gameState !== 'PLAYING' || isIncognito || incognitoCharges <= 0}
-                  className={`w-full min-h-[44px] rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-500 ${
-                    isIncognito
-                      ? 'border-sky-500 bg-slate-900 text-white'
-                      : 'border-slate-200 bg-slate-50/70 hover:bg-slate-100 text-slate-900 disabled:opacity-45'
-                  }`}
+                  onClick={() => setGameState('TITLE_MENU')}
+                  className="devfest-btn-blue min-h-[44px] flex-1 rounded-full px-4 py-2.5 text-sm font-bold cursor-pointer"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <EyeOff
-                        className={`h-4 w-4 shrink-0 ${
-                          isIncognito ? 'text-sky-400' : 'text-slate-700'
-                        }`}
-                      />
-                      <span className="font-display text-xs font-bold truncate">
-                        Incognito Mode (2x Score)
-                      </span>
-                    </div>
-                    <span className="font-sans tabular-nums text-xs font-bold shrink-0">
-                      {isIncognito
-                        ? language === 'vi'
-                          ? `${incognitoBlocksLeft} tầng`
-                          : `${incognitoBlocksLeft} blocks`
-                        : `x${incognitoCharges}`}
-                    </span>
-                  </div>
-                  <p
-                    className={`mt-1 text-[11px] leading-snug ${
-                      isIncognito ? 'text-slate-300' : 'text-slate-500'
-                    }`}
-                  >
-                    {language === 'vi'
-                      ? 'Nền tối 6 tầng: chậm -35%, vùng Perfect +55%, nhân đôi điểm.'
-                      : 'Dark mode for 6 blocks: -35% speed, +55% Perfect zone, 2x score.'}
-                  </p>
+                  {language === 'vi' ? 'Giữ mã đổi quà' : 'Keep Claim Code'}
                 </button>
-              </div>
-            </section>
+              )}
 
-            {/* 3. Sound Effects Studio Card (No background music) */}
-            <MusicLabPanel
-              language={language}
-              isMuted={isMuted}
-              onToggleMute={handleToggleMute}
-              scale={scale}
-              onChangeScale={handleChangeScale}
-              comboStreak={comboStreak}
-              lastNoteName={lastNoteName}
-              isIncognito={isIncognito}
-            />
-          </aside>
+              <button
+                type="button"
+                onClick={() => setAtlasOpen(true)}
+                className={`${pillClass} min-h-[44px] rounded-full px-4 py-2.5 text-sm font-bold cursor-pointer`}
+              >
+                {language === 'vi' ? '7 Địa danh' : 'Atlas'}
+              </button>
+            </div>
+          </div>
         </div>
-      </main>
+      )}
 
-      {/* Da Nang Landmark Atlas Modal */}
+      {/* Active Gameplay Bottom Controls */}
+      {gameState === 'PLAYING' && (
+        <footer className="pointer-events-none absolute bottom-0 inset-x-0 z-20 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-5">
+          {/* Mobile Ergonomic 3-Button Dock (< 1024px) */}
+          <div className="lg:hidden pointer-events-auto mx-auto w-full max-w-md grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={armDidYouMean}
+              disabled={didYouMeanCharges <= 0 && !didYouMeanArmed}
+              className={`min-h-[48px] min-w-0 flex items-center justify-center gap-1.5 rounded-2xl px-2 text-xs font-bold tabular-nums disabled:opacity-45 ${
+                didYouMeanArmed ? 'devfest-btn-blue' : pillClass
+              }`}
+            >
+              <Search className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {didYouMeanArmed ? 'Perfect!' : didYouMeanCharges > 0 ? 'Auto 1x' : language === 'vi' ? 'Đã dùng' : 'Used'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={activateIncognito}
+              disabled={isIncognito || incognitoCharges <= 0}
+              className={`min-h-[48px] min-w-0 flex items-center justify-center gap-1.5 rounded-2xl px-2 text-xs font-bold tabular-nums disabled:opacity-45 ${
+                isIncognito ? 'devfest-btn-yellow' : pillClass
+              }`}
+            >
+              <EyeOff className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {isIncognito ? `2x (${incognitoBlocksLeft})` : `${language === 'vi' ? 'Ẩn danh' : 'Incognito'} ×${incognitoCharges}`}
+              </span>
+            </button>
+
+            <div
+              className={`min-h-[48px] min-w-0 flex items-center justify-center gap-1 rounded-2xl px-2 font-mono-tabular text-[11px] font-bold ${pillClass}`}
+            >
+              <Map className="h-3.5 w-3.5 shrink-0 text-[#4285F4]" />
+              <span className="truncate">
+                {nextLandmark
+                  ? `F${nextLandmark.floor}·${formatAltitude(nextLandmark.altitudeMeters, language)}`
+                  : '7/7'}
+              </span>
+            </div>
+          </div>
+
+          {/* Laptop 3-Zone Floating Wings (>= 1024px) */}
+          <div className="hidden lg:flex items-end justify-between gap-4">
+            <div className="pointer-events-auto flex flex-col items-start gap-1.5 min-w-[220px]">
+              {gameMode === 'DANANG' &&
+                (nextLandmark ? (
+                  <div className={`flex items-center gap-3 rounded-2xl p-2 pr-3.5 ${cardClass}`}>
+                    <DaNangLandmarkModel id={nextLandmark.id} className="h-11 w-14 shrink-0" />
+                    <div className="min-w-[140px] max-w-[190px]">
+                      <div className="flex items-center justify-between gap-2 font-mono-tabular text-[10px] opacity-70">
+                        <span>F{nextLandmark.floor}</span>
+                        <span>{formatAltitude(nextLandmark.altitudeMeters, language)}</span>
+                      </div>
+                      <p className="mt-0.5 font-display text-xs font-bold truncate">
+                        {language === 'vi' ? nextLandmark.nameVi : nextLandmark.nameEn}
+                      </p>
+                      <div
+                        className={`mt-1.5 h-1.5 w-full overflow-hidden rounded-full ${
+                          isIncognito ? 'bg-[#0D1322]' : 'bg-[#E8EAED]'
+                        }`}
+                      >
+                        <div
+                          className="h-full transition-all duration-200"
+                          style={{
+                            width: `${altitudeProgress}%`,
+                            backgroundColor: nextLandmark.accentHex,
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className={`rounded-full px-3.5 py-2 font-mono-tabular text-[11px] font-bold ${pillClass}`}>
+                    {language === 'vi' ? '7/7 Đỉnh Bà Nà 1.414m+' : '7/7 Ba Na Peak 1,414m+'}
+                  </div>
+                ))}
+              <span
+                className={`px-1 font-mono-tabular text-[10px] font-bold tracking-wide ${
+                  isIncognito ? 'text-[#9AA0A6]' : 'text-[#3C4043]'
+                }`}
+              >
+                DEVFEST GDG CLOUD DA NANG × GDGoC DUT 2026
+              </span>
+            </div>
+
+            <div className="pointer-events-auto flex items-center gap-2">
+              <button
+                type="button"
+                onClick={armDidYouMean}
+                disabled={didYouMeanCharges <= 0 && !didYouMeanArmed}
+                className={`min-h-[42px] inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold tabular-nums cursor-pointer disabled:opacity-45 disabled:cursor-default ${
+                  didYouMeanArmed ? 'devfest-btn-blue' : pillClass
+                }`}
+              >
+                <Search className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {didYouMeanArmed
+                    ? 'Perfect!'
+                    : didYouMeanCharges > 0
+                      ? 'Auto-Correct [Q]'
+                      : language === 'vi'
+                        ? 'Đã dùng [Q]'
+                        : 'Used [Q]'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={activateIncognito}
+                disabled={isIncognito || incognitoCharges <= 0}
+                className={`min-h-[42px] inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold tabular-nums cursor-pointer disabled:opacity-45 disabled:cursor-default ${
+                  isIncognito ? 'devfest-btn-yellow' : pillClass
+                }`}
+              >
+                <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {isIncognito
+                    ? `Incognito 2x (${incognitoBlocksLeft})`
+                    : `${language === 'vi' ? 'Ẩn danh' : 'Incognito'} ×${incognitoCharges} [E]`}
+                </span>
+              </button>
+            </div>
+
+            <div className="pointer-events-auto flex flex-col items-end gap-1.5 min-w-[220px]">
+              <div className={`inline-flex items-center gap-1 rounded-full p-1 ${pillClass}`}>
+                <button
+                  type="button"
+                  onClick={handleToggleMute}
+                  className={`min-h-[32px] min-w-[32px] flex items-center justify-center rounded-full transition-colors cursor-pointer ${
+                    isIncognito ? 'hover:bg-[#3C4043]' : 'hover:bg-[#F1F3F4]'
+                  }`}
+                  aria-label={isMuted ? 'Unmute SFX' : 'Mute SFX'}
+                  title={language === 'vi' ? 'Tắt/bật âm thanh [M]' : 'Toggle sound [M]'}
+                >
+                  {isMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                </button>
+
+                {scales.map((item) => {
+                  const active = scale === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleChangeScale(item.id)}
+                      className={`min-h-[30px] rounded-full px-2.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#4285F4] text-white'
+                          : isIncognito
+                            ? 'text-[#9AA0A6] hover:text-white'
+                            : 'text-[#5F6368] hover:text-[#202124]'
+                      }`}
+                    >
+                      {item.short}
+                    </button>
+                  );
+                })}
+
+                {lastNoteName && (
+                  <span className="px-2 font-mono-tabular text-[10px] font-bold opacity-75">
+                    {lastNoteName}
+                  </span>
+                )}
+              </div>
+              <span
+                className={`px-1 font-mono-tabular text-[10px] font-bold tracking-wide ${
+                  isIncognito ? 'text-[#9AA0A6]' : 'text-[#3C4043]'
+                }`}
+              >
+                Space · Q Auto · E Incognito · M Mute
+              </span>
+            </div>
+          </div>
+        </footer>
+      )}
+
+      {/* Modals */}
       <LandmarkAtlasModal
         isOpen={atlasOpen}
         onClose={() => setAtlasOpen(false)}
@@ -1305,7 +1495,6 @@ export default function App() {
         }}
       />
 
-      {/* Tap-to-Inspect Da Nang Sticker Detail Popup */}
       <LandmarkDetailModal
         landmark={inspectedLandmark}
         onClose={() => setInspectedLandmark(null)}
@@ -1320,7 +1509,6 @@ export default function App() {
         isIncognito={isIncognito}
       />
 
-      {/* GDGoC DUT Chibi Mascot Detail Popup */}
       <MascotDetailModal
         isOpen={mascotOpen}
         onClose={() => setMascotOpen(false)}
@@ -1328,10 +1516,10 @@ export default function App() {
         isIncognito={isIncognito}
       />
 
-      {/* Scoring & Controls Modal */}
+      {/* Guide Modal */}
       {guideOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 p-0 sm:p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#202124]/60 p-0 sm:p-4 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-labelledby="guide-modal-title"
@@ -1339,91 +1527,85 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl border p-6 shadow-xl ${
-              isIncognito
-                ? 'border-slate-700 bg-[#20232A] text-slate-100'
-                : 'border-slate-200 bg-white text-slate-900'
-            }`}
+            className={`w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl p-6 ${cardClass}`}
           >
             <div className="flex items-center justify-between">
-              <h2 id="guide-modal-title" className="font-display text-lg font-bold">
-                {language === 'vi' ? 'Tính điểm & Hiệu ứng âm thanh' : 'Scoring & Sound FX'}
-              </h2>
+              <div>
+                <p className="font-mono-tabular text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#4285F4]">
+                  DevFest GDG Cloud Da Nang × GDGoC DUT 2026
+                </p>
+                <h2 id="guide-modal-title" className="mt-0.5 font-display text-lg font-bold tracking-tight">
+                  {language === 'vi' ? 'Luật chơi & Sự kiện' : 'Scoring & Events'}
+                </h2>
+              </div>
               <button
                 type="button"
                 onClick={() => setGuideOpen(false)}
-                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl ${
-                  isIncognito ? 'hover:bg-slate-800 text-slate-400' : 'hover:bg-slate-100 text-slate-500'
+                className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full border-2 cursor-pointer ${
+                  isIncognito
+                    ? 'border-[#9AA0A6] text-[#E8EAED] hover:bg-[#3C4043]'
+                    : 'border-[#202124] text-[#202124] hover:bg-[#F1F3F4]'
                 }`}
                 aria-label="Close guide"
               >
-                <X className="h-5 w-5" />
+                <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="mt-4 space-y-4 text-sm leading-relaxed">
+            <div className="mt-4 space-y-3.5 text-sm leading-relaxed">
               <div>
-                <h3 className="font-display font-bold">
-                  {language === 'vi' ? '01. Combo Perfect 3+ & Gió tầng 20+' : '01. 3+ Perfect Size Recovery & Floor 20+ Wind'}
+                <h3 className="font-mono-tabular text-xs font-bold uppercase tracking-[0.12em] opacity-65">
+                  01 / Booth & Free Play
                 </h3>
-                <p className={isIncognito ? 'text-slate-300 mt-1' : 'text-slate-600 mt-1'}>
+                <p className="mt-1 text-[13px] opacity-90">
                   {language === 'vi'
-                    ? 'Đạt từ 3 lần Perfect liên tiếp trở lên sẽ tự động mở rộng lại kích thước ô (+SIZE), đồng thời mỗi lần thả Perfect cho +3 đến +6 điểm. Khi xây lên cao từ tầng 20 trở lên, gió sẽ thổi mạnh dần và làm tháp đung đưa theo độ cao.'
-                    : 'Landing 3+ consecutive Perfects widens the block size again (+SIZE) while awarding +3 to +6 pts. From floor 20 onward, high-altitude wind begins blowing and sways the tower.'}
+                    ? 'Trong khung giờ Booth nhận quà, mỗi thiết bị có tối đa 3 lượt chơi (không Cứu tháp) và nhận mã DF-XXXX kèm điểm cao nhất để đối chiếu BTC. Sau 15h00 BTC mở Free Play không giới hạn lượt.'
+                    : 'During Booth Prize Hours, each device gets 3 runs (no Death Rescue) and a live DF-XXXX code with its best score. After 15:00, Free Play unlocks unlimited runs.'}
                 </p>
               </div>
 
               <div>
-                <h3 className="font-display font-bold">
-                  {language === 'vi' ? '02. Auto-Correct trong ván & Cứu tháp khi thua' : '02. In-Run Auto-Correct & Death Rescue'}
+                <h3 className="font-mono-tabular text-xs font-bold uppercase tracking-[0.12em] opacity-65">
+                  02 / Events
                 </h3>
-                <p className={isIncognito ? 'text-slate-300 mt-1' : 'text-slate-600 mt-1'}>
+                <p className="mt-1 text-[13px] opacity-90">
                   {language === 'vi'
-                    ? 'Mỗi ván có 1 lần bật Auto-Correct trước khi thả (phím Q / nút Auto 1x) và thêm 1 cơ hội Cứu tháp Auto-Correct (1/1) ngay khi lỡ rơi khỏi tháp để căn thẳng Perfect và chơi tiếp.'
-                    : 'Each run grants 1 in-play Auto-Correct (Q / Auto 1x) plus 1 post-death Auto-Correct Rescue (1/1) on Game Over to snap the missed floor to Perfect and continue.'}
-                </p>
-              </div>
-
-              <div>
-                <h3 className="font-display font-bold">
-                  {language === 'vi' ? '03. Sự kiện trong ván (DEVFEST, Khối Vàng, Bão & Beat)' : '03. In-Run Events (DEVFEST, Golden, Storm & Beat)'}
-                </h3>
-                <p className={isIncognito ? 'text-slate-300 mt-1' : 'text-slate-600 mt-1'}>
-                  {language === 'vi'
-                    ? 'Thu thập đủ 7 chữ DEVFEST nhận +10 điểm & +SIZE; Khối Vàng mỗi 12 tầng (+5 điểm, Perfect kích Fever 2x); 5 Perfect kích Khối Neo giảm 50% rung gió; vượt Gió lốc Sơn Trà nhận +8 điểm; chạm địa danh nhận buff riêng; thả đúng nhịp ♪ BEAT nhận +2/+3 điểm.'
-                    : 'Collect all 7 DEVFEST letters for +10 pts & +SIZE; Golden Blocks every 12 floors (+5 pts, Perfect triggers 2x Fever); 5 Perfects grant Anchor (-50% wind sway); survive Son Tra Storm for +8 pts; landmarks grant themed buffs; drop on the ♪ BEAT for +2/+3 pts.'}
+                    ? 'Mỗi 5 tầng ăn chữ DEVFEST (khớp ≥75%) đủ 7 chữ nhận +6đ & +SIZE. Khối Vàng mỗi 14 tầng (+2đ, Perfect +3đ & Fever 1.5x 3 tầng). 6 Perfect mở Anchor (-35% gió 3 tầng). Bão F34+ qua 3 tầng +4đ. Chạm mốc địa danh nhận buff; thả đúng nhịp ♪ BEAT +1/+2đ.'
+                    : 'Collect DEVFEST letters every 5 floors (≥75% overlap) for +6 pts & +SIZE. Golden Blocks every 14 floors (+2 pts, Perfect +3 pts & 1.5x Fever). 6 Perfects grant Anchor (-35% sway). Survive F34+ Storm for +4 pts. Landmarks grant themed buffs; ♪ BEAT drops add +1/+2 pts.'}
                 </p>
               </div>
 
               <div
-                className={`rounded-xl border p-3.5 text-xs font-sans space-y-2 ${
-                  isIncognito ? 'border-slate-700 bg-slate-900/60' : 'border-slate-200 bg-slate-50'
+                className={`rounded-2xl border-2 p-3.5 font-mono-tabular text-xs space-y-2 ${
+                  isIncognito ? 'border-[#3C4043] bg-[#0D1322]' : 'border-[#202124] bg-[#F8F9FA]'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <kbd className="font-mono-tabular font-semibold rounded border border-slate-300/80 dark:border-slate-700 px-1.5 py-0.5 text-[11px]">
-                    Tap / Space / Enter
-                  </kbd>
-                  <span className="font-medium">{language === 'vi' ? 'Thả khối' : 'Drop block'}</span>
+                <div className="flex items-center justify-between font-semibold">
+                  <span>Space / Enter / Tap</span>
+                  <span className="opacity-75">{language === 'vi' ? 'Thả khối' : 'Drop'}</span>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <kbd className="font-mono-tabular font-semibold rounded border border-slate-300/80 dark:border-slate-700 px-1.5 py-0.5 text-[11px]">
-                    Q
-                  </kbd>
-                  <span className="font-medium">{language === 'vi' ? 'Auto-Correct (1 lần/ván)' : 'Auto-Correct (1x/run)'}</span>
+                <div className="flex items-center justify-between font-semibold">
+                  <span>Q</span>
+                  <span className="opacity-75">Auto-Correct (1x)</span>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <kbd className="font-mono-tabular font-semibold rounded border border-slate-300/80 dark:border-slate-700 px-1.5 py-0.5 text-[11px]">
-                    E
-                  </kbd>
-                  <span className="font-medium">Incognito Mode (2x Score)</span>
+                <div className="flex items-center justify-between font-semibold">
+                  <span>E</span>
+                  <span className="opacity-75">Incognito 2x</span>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <kbd className="font-mono-tabular font-semibold rounded border border-slate-300/80 dark:border-slate-700 px-1.5 py-0.5 text-[11px]">
-                    M
-                  </kbd>
-                  <span className="font-medium">{language === 'vi' ? 'Tắt / Bật SFX' : 'Mute / Unmute SFX'}</span>
+                <div className="flex items-center justify-between font-semibold">
+                  <span>M</span>
+                  <span className="opacity-75">{language === 'vi' ? 'Tắt / bật âm' : 'Mute SFX'}</span>
                 </div>
+              </div>
+
+              <div className="flex justify-end">
+                <a
+                  href="#admin"
+                  onClick={() => setGuideOpen(false)}
+                  className="font-mono-tabular text-[11px] font-bold text-[#4285F4] hover:underline"
+                >
+                  BTC / Admin Panel →
+                </a>
               </div>
             </div>
           </div>

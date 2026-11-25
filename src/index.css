@@ -3,19 +3,22 @@
 
 @layer base {
   :root {
-    --font-display: 'Bricolage Grotesque', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-display: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-sans: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
   }
 
+  html,
   body {
+    background-color: #cfe6ff;
+    color: #202124;
     font-family: var(--font-sans);
-    background-color: #f8fafc;
-    color: #0f172a;
-    overflow-x: hidden;
+    overflow-x: clip;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
-  h1, h2, h3, .font-display {
+  .font-display {
     font-family: var(--font-display);
   }
 
@@ -24,46 +27,122 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .game-score-text {
-    font-family: var(--font-display);
-    font-variant-numeric: tabular-nums;
-    text-shadow: 0 3px 0 rgba(37, 99, 235, 0.16);
+  .devfest-card {
+    background-color: #ffffff;
+    border: 2px solid #202124;
+    box-shadow: 4px 4px 0 #202124;
+    color: #202124;
   }
 
-  .game-score-text-dark {
-    font-family: var(--font-display);
-    font-variant-numeric: tabular-nums;
-    text-shadow: 0 3px 0 rgba(56, 189, 248, 0.25);
+  .devfest-card-dark {
+    background-color: #1b2232;
+    border: 2px solid #e8eaed;
+    box-shadow: 4px 4px 0 #0b0e17;
+    color: #f8fafc;
   }
 
-  .game-btn-primary {
-    box-shadow: 0 3px 0 #1d4ed8;
-    transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.12s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease;
+  .devfest-pill {
+    background-color: #ffffff;
+    border: 2px solid #202124;
+    box-shadow: 2.5px 2.5px 0 #202124;
+    color: #202124;
+    transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
   }
 
-  .game-btn-primary:hover:not(:disabled) {
-    transform: translateY(-1px);
-    box-shadow: 0 4px 0 #1d4ed8;
+  .devfest-pill:hover:not(:disabled) {
+    transform: translate(-0.5px, -0.5px);
+    box-shadow: 3.5px 3.5px 0 #202124;
   }
 
-  .game-btn-primary:active:not(:disabled) {
-    transform: translateY(2px);
-    box-shadow: 0 1px 0 #1d4ed8;
+  .devfest-pill:active:not(:disabled) {
+    transform: translate(1.5px, 1.5px);
+    box-shadow: 1px 1px 0 #202124;
   }
 
-  .game-btn-secondary {
-    box-shadow: 0 2px 0 rgba(15, 23, 42, 0.1);
-    transition: transform 0.12s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.12s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease;
+  .devfest-pill-dark {
+    background-color: #1b2232;
+    border: 2px solid #9aa0a6;
+    box-shadow: 2.5px 2.5px 0 #0b0e17;
+    color: #f8fafc;
+    transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
   }
 
-  .game-btn-secondary:active:not(:disabled) {
-    transform: translateY(1.5px);
-    box-shadow: 0 0.5px 0 rgba(15, 23, 42, 0.1);
+  .devfest-pill-dark:hover:not(:disabled) {
+    transform: translate(-0.5px, -0.5px);
+    box-shadow: 3.5px 3.5px 0 #0b0e17;
+  }
+
+  .devfest-pill-dark:active:not(:disabled) {
+    transform: translate(1.5px, 1.5px);
+    box-shadow: 1px 1px 0 #0b0e17;
+  }
+
+  .devfest-btn-blue {
+    background-color: #4285f4;
+    color: #ffffff;
+    border: 2px solid #202124;
+    box-shadow: 4px 4px 0 #202124;
+    transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+  }
+
+  .devfest-btn-blue:hover:not(:disabled) {
+    background-color: #2b75f0;
+    transform: translate(-1px, -1px);
+    box-shadow: 5px 5px 0 #202124;
+  }
+
+  .devfest-btn-blue:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 2px 2px 0 #202124;
+  }
+
+  .devfest-btn-yellow {
+    background-color: #fbbc04;
+    color: #202124;
+    border: 2px solid #202124;
+    box-shadow: 3px 3px 0 #202124;
+    transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+  }
+
+  .devfest-btn-yellow:hover:not(:disabled) {
+    background-color: #f9ab00;
+    transform: translate(-0.5px, -0.5px);
+    box-shadow: 4px 4px 0 #202124;
+  }
+
+  .devfest-btn-yellow:active:not(:disabled) {
+    transform: translate(1.5px, 1.5px);
+    box-shadow: 1.5px 1.5px 0 #202124;
+  }
+
+  .devfest-title-shadow {
+    text-shadow: 0 2px 0 rgba(255, 255, 255, 0.9), 0 6px 18px rgba(32, 33, 36, 0.12);
+  }
+
+  .devfest-title-shadow-dark {
+    text-shadow: 0 3px 12px rgba(0, 0, 0, 0.65);
+  }
+
+  @keyframes fadeUp {
+    from {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .animate-fade-up {
+    animation: fadeUp 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
