@@ -1302,9 +1302,28 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
             });
 
             // 2. 2 Playful Leaping Fish in left & right open water lanes flanking the tower base
+            const isNarrow = w < 540;
             const jumpers = [
-              { laneFrac: 0.16, dir: 1 as const, periodMs: 4800, phaseMs: 0, spanX: 62, jumpH: 38, body: '#FB7185', fin: '#E11D48' },
-              { laneFrac: 0.84, dir: -1 as const, periodMs: 5300, phaseMs: 2400, spanX: 62, jumpH: 36, body: '#34A853', fin: '#0D9488' },
+              {
+                laneFrac: isNarrow ? 0.1 : 0.16,
+                dir: 1 as const,
+                periodMs: 4800,
+                phaseMs: 0,
+                spanX: isNarrow ? 34 : 62,
+                jumpH: isNarrow ? 28 : 38,
+                body: '#FB7185',
+                fin: '#E11D48',
+              },
+              {
+                laneFrac: isNarrow ? 0.9 : 0.84,
+                dir: -1 as const,
+                periodMs: 5300,
+                phaseMs: 2400,
+                spanX: isNarrow ? 34 : 62,
+                jumpH: isNarrow ? 26 : 36,
+                body: '#34A853',
+                fin: '#0D9488',
+              },
             ];
             jumpers.forEach((j, idx) => {
               const localSpan = Math.min(j.spanX, w * 0.16);

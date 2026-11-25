@@ -33,6 +33,27 @@ const LANDMARK_3D_TUNING: Partial<Record<LandmarkArtId, ModelTuning>> = {
 const DEFAULT_CAM_POS = new THREE.Vector3(2.15, 1.85, 3.15);
 const DEFAULT_TARGET = new THREE.Vector3(0, 0.72, 0);
 
+// In-memory session cache so toggling 2D/3D or revisiting landmarks on mobile never re-fetches .glb
+const glbBufferCache = new Map<string, Promise<ArrayBuffer>>();
+
+function fetchGlbBuffer(url: string): Promise<ArrayBuffer> {
+  const cached = glbBufferCache.get(url);
+  if (cached) return cached;
+
+  const promise = fetch(url).then((res) => {
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return res.arrayBuffer();
+  });
+
+  promise.catch(() => {
+    glbBufferCache.delete(url);
+  });
+  glbBufferCache.set(url, promise);
+  return promise;
+}
+
 function createRadialShadowTexture(): THREE.CanvasTexture {
   const size = 128;
   const c = document.createElement('canvas');
@@ -90,6 +111,9 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
   const defaultTargetRef = useRef<THREE.Vector3>(DEFAULT_TARGET.clone());
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [loadFailed, setLoadFailed] = useState<boolean>(false);
+  const [isTouchDevice] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? Boolean(window.matchMedia?.('(pointer: coarse)').matches) : false
+  );
 
   const handleResetView = () => {
     resettingRef.current = true;
@@ -104,6 +128,7 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
 
     let disposed = false;
     let frameId = 0;
+    let isTabHidden = typeof document !== 'undefined' && document.hidden;
     let renderer: THREE.WebGLRenderer | null = null;
     let controls: OrbitControls | null = null;
     let resizeObserver: ResizeObserver | null = null;
@@ -111,19 +136,24 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
     let envRT: THREE.WebGLRenderTarget | null = null;
     let shadowTex: THREE.CanvasTexture | null = null;
     let onControlsStart: (() => void) | null = null;
+    let onVisibilityChange: (() => void) | null = null;
 
     try {
       const isSoftwareGl = detectSoftwareGl();
       const width = Math.max(220, container.clientWidth);
-      const height = Math.max(200, container.clientHeight);
+      const height = Math.max(190, container.clientHeight);
+      const isCoarsePointer = Boolean(window.matchMedia?.('(pointer: coarse)').matches);
+      const isCompactMobile = width < 480 || isCoarsePointer;
 
       renderer = new THREE.WebGLRenderer({
         antialias: !isSoftwareGl,
         alpha: true,
-        powerPreference: 'high-performance',
+        powerPreference: isCompactMobile ? 'default' : 'high-performance',
       });
       renderer.setSize(width, height);
-      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+      renderer.setPixelRatio(
+        isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isCompactMobile ? 1.5 : 2)
+      );
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.05;
@@ -144,7 +174,7 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       envScene.dispose();
       pmrem.dispose();
 
-      const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 40);
+      const camera = new THREE.PerspectiveCamera(isCompactMobile ? 36 : 34, width / height, 0.1, 40);
       camera.position.copy(DEFAULT_CAM_POS);
 
       controls = new OrbitControls(camera, renderer.domElement);
@@ -165,15 +195,16 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       };
       controls.addEventListener('start', onControlsStart);
 
-      // Balanced studio 3-point lighting + soft fill for sharp, well-lit PBR rendering
+      // Balanced studio 3-point lighting + soft fill for sharp PBR rendering on mobile & desktop
       const ambientLight = new THREE.AmbientLight(0xffffff, 0.48);
       scene.add(ambientLight);
 
       const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.55);
       keyLight.position.set(3.4, 5.6, 4.0);
       if (!isSoftwareGl) {
+        const shadowSize = isCompactMobile ? 512 : 1024;
         keyLight.castShadow = true;
-        keyLight.shadow.mapSize.set(1024, 1024);
+        keyLight.shadow.mapSize.set(shadowSize, shadowSize);
         keyLight.shadow.camera.near = 1;
         keyLight.shadow.camera.far = 16;
         keyLight.shadow.camera.left = -2.4;
@@ -235,7 +266,7 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       const activeScene = scene;
       const activeControls = controls;
 
-      // Load real textured GLB model from public/models/<landmarkId>.glb
+      // Load real textured GLB model from public/models/<landmarkId>.glb via cached ArrayBuffer
       const baseUrl =
         ((import.meta as unknown as { env?: Record<string, string> }).env?.BASE_URL || '/').replace(
           /\/?$/,
@@ -244,81 +275,95 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       const modelUrl = `${baseUrl}models/${landmarkId}.glb`;
       const loader = new GLTFLoader();
       const tuning = LANDMARK_3D_TUNING[landmarkId] ?? {};
-      const maxAniso = activeRenderer.capabilities.getMaxAnisotropy();
+      const maxAniso = Math.min(
+        isCompactMobile ? 4 : 8,
+        activeRenderer.capabilities.getMaxAnisotropy()
+      );
 
-      loader.load(
-        modelUrl,
-        (gltf) => {
-          if (disposed) {
-            disposeLoadedScene(gltf.scene);
-            return;
-          }
+      void fetchGlbBuffer(modelUrl)
+        .then((buf) => {
+          if (disposed) return;
+          loader.parse(
+            buf.slice(0),
+            '',
+            (gltf) => {
+              if (disposed) {
+                disposeLoadedScene(gltf.scene);
+                return;
+              }
 
-          const pivot = new THREE.Group();
-          const modelRoot = gltf.scene;
+              const pivot = new THREE.Group();
+              const modelRoot = gltf.scene;
 
-          modelRoot.traverse((obj) => {
-            if (obj instanceof THREE.Mesh) {
-              obj.castShadow = !isSoftwareGl;
-              obj.receiveShadow = !isSoftwareGl;
-              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-              mats.forEach((m) => {
-                if (!m) return;
-                const std = m as THREE.MeshStandardMaterial;
-                if (std.map) std.map.anisotropy = maxAniso;
+              modelRoot.traverse((obj) => {
+                if (obj instanceof THREE.Mesh) {
+                  obj.castShadow = !isSoftwareGl;
+                  obj.receiveShadow = !isSoftwareGl;
+                  const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+                  mats.forEach((m) => {
+                    if (!m) return;
+                    const std = m as THREE.MeshStandardMaterial;
+                    if (std.map) std.map.anisotropy = maxAniso;
+                  });
+                }
               });
+
+              const box = new THREE.Box3().setFromObject(modelRoot);
+              const size = new THREE.Vector3();
+              const center = new THREE.Vector3();
+              box.getSize(size);
+              box.getCenter(center);
+
+              const maxXZ = Math.max(size.x, size.z, 0.01);
+              const uniformScale =
+                Math.min(2.05 / maxXZ, 1.52 / Math.max(size.y, 0.01)) * (tuning.scale ?? 1);
+              modelRoot.scale.setScalar(uniformScale);
+              modelRoot.position.set(
+                -center.x * uniformScale,
+                -box.min.y * uniformScale + 0.005,
+                -center.z * uniformScale
+              );
+
+              const scaledH = size.y * uniformScale;
+              const idealTargetY = Math.max(0.45, Math.min(0.82, scaledH * 0.48));
+              defaultTargetRef.current.set(0, idealTargetY, 0);
+              activeControls.target.copy(defaultTargetRef.current);
+              activeControls.update();
+
+              if (tuning.yaw) {
+                pivot.rotation.y = tuning.yaw;
+              }
+              pivot.add(modelRoot);
+              activeScene.add(pivot);
+
+              if (!isSoftwareGl) {
+                activeRenderer.compile(activeScene, camera);
+              }
+              // Paint loaded mesh before hiding loading badge
+              activeRenderer.render(activeScene, camera);
+              setIsLoading(false);
+            },
+            () => {
+              if (!disposed) {
+                setIsLoading(false);
+                setLoadFailed(true);
+              }
             }
-          });
-
-          const box = new THREE.Box3().setFromObject(modelRoot);
-          const size = new THREE.Vector3();
-          const center = new THREE.Vector3();
-          box.getSize(size);
-          box.getCenter(center);
-
-          const maxXZ = Math.max(size.x, size.z, 0.01);
-          const uniformScale =
-            Math.min(2.05 / maxXZ, 1.52 / Math.max(size.y, 0.01)) * (tuning.scale ?? 1);
-          modelRoot.scale.setScalar(uniformScale);
-          modelRoot.position.set(
-            -center.x * uniformScale,
-            -box.min.y * uniformScale + 0.005,
-            -center.z * uniformScale
           );
-
-          const scaledH = size.y * uniformScale;
-          const idealTargetY = Math.max(0.45, Math.min(0.82, scaledH * 0.48));
-          defaultTargetRef.current.set(0, idealTargetY, 0);
-          activeControls.target.copy(defaultTargetRef.current);
-          activeControls.update();
-
-          if (tuning.yaw) {
-            pivot.rotation.y = tuning.yaw;
-          }
-          pivot.add(modelRoot);
-          activeScene.add(pivot);
-
-          if (!isSoftwareGl) {
-            activeRenderer.compile(activeScene, camera);
-          }
-          // Render immediately so the loaded mesh is already painted when loading badge hides
-          activeRenderer.render(activeScene, camera);
-          setIsLoading(false);
-        },
-        undefined,
-        () => {
+        })
+        .catch(() => {
           if (!disposed) {
             setIsLoading(false);
             setLoadFailed(true);
           }
-        }
-      );
+        });
 
       resizeObserver = new ResizeObserver((entries) => {
         const entry = entries[0];
         if (!entry) return;
         const w = Math.max(200, Math.round(entry.contentRect.width));
         const h = Math.max(180, Math.round(entry.contentRect.height));
+        camera.fov = w < 480 || isCoarsePointer ? 36 : 34;
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         activeRenderer.setSize(w, h);
@@ -336,7 +381,7 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
         const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
         gl.flush();
         const poll = () => {
-          if (disposed) {
+          if (disposed || isTabHidden) {
             if (sync) gl.deleteSync(sync);
             return;
           }
@@ -351,8 +396,17 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
         frameId = window.setTimeout(poll, 5);
       };
 
+      const scheduleNextTick = () => {
+        if (disposed || isTabHidden) return;
+        if (isSoftwareGl) {
+          afterDraw(tick);
+        } else {
+          frameId = requestAnimationFrame(tick);
+        }
+      };
+
       const tick = () => {
-        if (disposed) return;
+        if (disposed || isTabHidden) return;
         const now = performance.now();
         const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
         lastTime = now;
@@ -374,19 +428,28 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
 
         activeControls.update();
         activeRenderer.render(activeScene, camera);
+        scheduleNextTick();
+      };
 
+      onVisibilityChange = () => {
+        isTabHidden = document.hidden;
+        if (isTabHidden) {
+          cancelAnimationFrame(frameId);
+          clearTimeout(frameId);
+        } else if (!disposed) {
+          lastTime = performance.now();
+          scheduleNextTick();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+
+      if (!isTabHidden) {
         if (isSoftwareGl) {
+          activeRenderer.render(activeScene, camera);
           afterDraw(tick);
         } else {
           frameId = requestAnimationFrame(tick);
         }
-      };
-
-      if (isSoftwareGl) {
-        activeRenderer.render(activeScene, camera);
-        afterDraw(tick);
-      } else {
-        frameId = requestAnimationFrame(tick);
       }
     } catch {
       setIsLoading(false);
@@ -397,6 +460,9 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       disposed = true;
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
+      if (onVisibilityChange) {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       resizeObserver?.disconnect();
       if (controls && onControlsStart) {
         controls.removeEventListener('start', onControlsStart);
@@ -415,7 +481,7 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
   if (loadFailed) {
     return (
       <div
-        className={`flex flex-col items-center justify-center rounded-2xl border-2 py-5 px-4 text-center h-52 sm:h-60 ${
+        className={`flex flex-col items-center justify-center rounded-2xl border-2 py-4 px-4 text-center h-48 sm:h-60 ${
           isIncognito ? 'border-[#3C4043] bg-[#0D1322]' : 'border-[#202124] bg-[#EAF4FF]'
         }`}
       >
@@ -437,7 +503,7 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
     >
       <div
         ref={mountRef}
-        className="h-52 sm:h-60 w-full cursor-grab active:cursor-grabbing touch-none select-none"
+        className="h-48 sm:h-60 w-full cursor-grab active:cursor-grabbing touch-none select-none"
         aria-label={
           language === 'vi'
             ? 'Mô hình 3D xoay 360 độ địa danh Đà Nẵng'
@@ -446,7 +512,11 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       />
 
       {isLoading && (
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-[#EAF4FF]/70 dark:bg-[#0D1322]/70">
+        <div
+          className={`pointer-events-none absolute inset-0 flex items-center justify-center ${
+            isIncognito ? 'bg-[#0D1322]/70' : 'bg-[#EAF4FF]/70'
+          }`}
+        >
           <div
             className={`inline-flex items-center gap-2 rounded-full border-2 px-3.5 py-1.5 text-xs font-bold ${
               isIncognito
@@ -465,13 +535,19 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
           isIncognito ? 'bg-slate-900/85 text-slate-300' : 'bg-white/90 text-slate-700'
         }`}
       >
-        {language === 'vi' ? 'Kéo để xoay 360°' : 'Drag to rotate 360°'}
+        {isTouchDevice
+          ? language === 'vi'
+            ? 'Vuốt để xoay · Chụm để phóng'
+            : 'Swipe to rotate · Pinch to zoom'
+          : language === 'vi'
+            ? 'Kéo để xoay 360°'
+            : 'Drag to rotate 360°'}
       </div>
 
       <button
         type="button"
         onClick={handleResetView}
-        className={`absolute bottom-2.5 right-3 min-h-[34px] inline-flex items-center gap-1.5 rounded-full border-2 px-3 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
+        className={`absolute bottom-2.5 right-3 min-h-[36px] inline-flex items-center gap-1.5 rounded-full border-2 px-3.5 py-1 text-[11px] font-bold transition-colors cursor-pointer ${
           isIncognito
             ? 'border-[#9AA0A6] bg-[#161B26] text-[#E8EAED] hover:bg-[#3C4043]'
             : 'border-[#202124] bg-white text-[#202124] hover:bg-[#F1F3F4]'

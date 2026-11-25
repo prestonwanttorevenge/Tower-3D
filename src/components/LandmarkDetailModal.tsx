@@ -42,14 +42,14 @@ export const LandmarkDetailModal: React.FC<LandmarkDetailModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className={`w-full sm:max-w-md max-h-[90dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl p-5 sm:p-6 ${
+        className={`w-full sm:max-w-md max-h-[92dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-3xl p-4 sm:p-6 pb-[max(1.25rem,env(safe-area-inset-bottom))] ${
           isIncognito ? 'devfest-card-dark' : 'devfest-card'
         }`}
       >
-        <div className="mx-auto mb-3.5 h-1 w-10 rounded-full bg-current opacity-25 sm:hidden" />
+        <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-current opacity-25 sm:hidden" />
 
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2 font-mono-tabular text-xs font-bold">
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono-tabular text-xs font-bold min-w-0">
             <MapPin className="h-4 w-4 shrink-0" style={{ color: landmark.accentHex }} />
             <span style={{ color: landmark.accentHex }}>
               F{landmark.floor} · {formatAltitude(landmark.altitudeMeters, language, true)}
@@ -104,7 +104,7 @@ export const LandmarkDetailModal: React.FC<LandmarkDetailModalProps> = ({
               role="tab"
               aria-selected={viewMode === '3D'}
               onClick={() => setViewMode('3D')}
-              className={`min-h-[30px] inline-flex items-center gap-1.5 rounded-full px-3 text-xs font-bold transition-colors cursor-pointer ${
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 text-xs font-bold transition-colors cursor-pointer ${
                 viewMode === '3D'
                   ? 'bg-[#4285F4] text-white border border-[#202124]'
                   : isIncognito
@@ -120,7 +120,7 @@ export const LandmarkDetailModal: React.FC<LandmarkDetailModalProps> = ({
               role="tab"
               aria-selected={viewMode === '2D'}
               onClick={() => setViewMode('2D')}
-              className={`min-h-[30px] inline-flex items-center gap-1.5 rounded-full px-3 text-xs font-bold transition-colors cursor-pointer ${
+              className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3 text-xs font-bold transition-colors cursor-pointer ${
                 viewMode === '2D'
                   ? 'bg-[#4285F4] text-white border border-[#202124]'
                   : isIncognito
@@ -144,7 +144,7 @@ export const LandmarkDetailModal: React.FC<LandmarkDetailModalProps> = ({
             />
           ) : (
             <div
-              className={`flex items-center justify-center rounded-2xl border-2 py-5 px-4 h-52 sm:h-60 ${
+              className={`flex items-center justify-center rounded-2xl border-2 py-4 px-4 h-48 sm:h-60 ${
                 isIncognito ? 'border-[#3C4043] bg-[#0D1322]' : 'border-[#202124] bg-[#EAF4FF]'
               }`}
             >
