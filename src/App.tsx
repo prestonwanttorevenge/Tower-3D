@@ -20,7 +20,12 @@ import {
   LandmarkArtId,
   Language,
 } from './types/game';
-import { DANANG_LANDMARKS } from './data/landmarks';
+import { DANANG_LANDMARKS, formatAltitude, getAltitudeAtFloor } from './data/landmarks';
+import {
+  ActiveEventState,
+  DEVFEST_WORD,
+  createInitialEventState,
+} from './data/gameEvents';
 import { soundFx } from './audio/soundFx';
 import { TowerCanvas, DropOutcome } from './components/TowerCanvas';
 import { MusicLabPanel } from './components/MusicLabPanel';
@@ -67,13 +72,14 @@ export default function App() {
   });
   const [inspectedLandmark, setInspectedLandmark] = useState<DaNangLandmark | null>(null);
   const [activeToast, setActiveToast] = useState<{
-    kind: 'landmark' | 'did_you_mean' | 'incognito';
+    kind: 'landmark' | 'did_you_mean' | 'incognito' | 'event';
     title: string;
     subtitle: string;
     accent?: string;
     landmarkId?: LandmarkArtId;
     landmarkObj?: DaNangLandmark;
   } | null>(null);
+  const [eventState, setEventState] = useState<ActiveEventState>(createInitialEventState);
 
   // Google Easter Egg Power-ups
   const [didYouMeanCharges, setDidYouMeanCharges] = useState<number>(1);
@@ -116,7 +122,7 @@ export default function App() {
 
   const showToast = useCallback(
     (toast: {
-      kind: 'landmark' | 'did_you_mean' | 'incognito';
+      kind: 'landmark' | 'did_you_mean' | 'incognito' | 'event';
       title: string;
       subtitle: string;
       accent?: string;
@@ -152,6 +158,7 @@ export default function App() {
     setDeathRescueCharges(1);
     setIncognitoCharges(1);
     setIncognitoBlocksLeft(0);
+    setEventState(createInitialEventState());
     setLastNoteName('');
     setActiveToast(null);
     setInspectedLandmark(null);
@@ -227,6 +234,8 @@ export default function App() {
 
   const handleDropOutcome = useCallback(
     (outcome: DropOutcome) => {
+      setEventState(outcome.eventState);
+
       if (outcome.gameOver) {
         soundFx.playGameOver();
         setIncognitoBlocksLeft(0);
@@ -257,6 +266,16 @@ export default function App() {
 
       const noteName = soundFx.playBlockDrop(outcome.comboStreak, outcome.isPerfect);
       setLastNoteName(noteName);
+
+      const ev = outcome.eventSummary;
+      if (ev?.completedDevfest || ev?.completedStorm || ev?.triggeredFever) {
+        soundFx.playEventReward();
+      } else if (ev?.collectedLetter) {
+        soundFx.playLetterCollect();
+      }
+      if (ev?.beatBonus) {
+        soundFx.playBeatAccent();
+      }
 
       if ((outcome.floor > 0 && outcome.floor % 15 === 0) || outcome.comboStreak === 5) {
         setIncognitoCharges((c) => Math.min(3, c + 1));
@@ -300,17 +319,94 @@ export default function App() {
           return updated;
         });
 
+        const buffText =
+          ev?.landmarkBuff === 'fever'
+            ? language === 'vi'
+              ? ' · Buff x2 điểm (3 tầng)'
+              : ' · 2x Score Buff (3 floors)'
+            : ev?.landmarkBuff === 'shield'
+              ? language === 'vi'
+                ? ' · Khiên giữ khối (1x)'
+                : ' · Stone Shield (1x)'
+              : ev?.landmarkBuff === 'bonus'
+                ? language === 'vi'
+                  ? ' · +5 điểm & mở rộng khối'
+                  : ' · +5 pts & +SIZE'
+                : '';
+
         showToast({
           kind: 'landmark',
-          title: `${language === 'vi' ? lm.nameVi : lm.nameEn} · ${lm.altitudeMeters}m`,
+          title: `${language === 'vi' ? lm.nameVi : lm.nameEn} · ${formatAltitude(lm.altitudeMeters, language, true)}`,
           subtitle:
-            language === 'vi'
+            (language === 'vi'
               ? 'Đã mở khóa biểu tượng Đà Nẵng mới!'
-              : 'New Da Nang landmark unlocked!',
+              : 'New Da Nang landmark unlocked!') + buffText,
           accent: lm.accentHex,
           landmarkId: lm.id,
           landmarkObj: lm,
         });
+      } else if (!outcome.wasAutoCorrected && ev) {
+        if (ev.completedDevfest) {
+          showToast({
+            kind: 'event',
+            title: 'DEVFEST! +10 pts',
+            subtitle:
+              language === 'vi'
+                ? 'Ghép đủ 7 chữ DEVFEST: thưởng +10 điểm & mở rộng khối!'
+                : 'Completed DEVFEST: +10 bonus pts & block width boost!',
+            accent: '#EA4335',
+          });
+        } else if (ev.startedStormWarning) {
+          showToast({
+            kind: 'event',
+            title: language === 'vi' ? 'Cơn gió lốc Sơn Trà!' : 'Son Tra Storm Gust!',
+            subtitle:
+              language === 'vi'
+                ? 'Sắp có gió mạnh trong 3 tầng — giữ thăng bằng để nhận +8 điểm!'
+                : 'Strong gust incoming for 3 floors — survive for +8 pts!',
+            accent: '#0284C7',
+          });
+        } else if (ev.completedStorm) {
+          showToast({
+            kind: 'event',
+            title: language === 'vi' ? 'Chống bão thành công! +8 pts' : 'Storm Survived! +8 pts',
+            subtitle:
+              language === 'vi'
+                ? 'Vượt qua 3 tầng gió lốc Sơn Trà!'
+                : 'Cleared 3 storm gust floors!',
+            accent: '#0EA5E9',
+          });
+        } else if (ev.triggeredFever) {
+          showToast({
+            kind: 'event',
+            title: 'Golden Fever x2!',
+            subtitle:
+              language === 'vi'
+                ? 'Khối Vàng Perfect: +5 điểm & x2 điểm trong 4 tầng!'
+                : 'Golden Block Perfect: +5 pts & 2x score for 4 floors!',
+            accent: '#D97706',
+          });
+        } else if (ev.triggeredAnchor) {
+          showToast({
+            kind: 'event',
+            title: language === 'vi' ? 'Khối Neo Chống Gió!' : 'Anchor Block Active!',
+            subtitle:
+              language === 'vi'
+                ? 'Chuỗi 5 Perfect: Giảm 50% độ rung gió trong 4 tầng!'
+                : '5-Perfect streak: -50% wind sway for 4 floors!',
+            accent: '#0D9488',
+          });
+        } else if (ev.usedStoneShield) {
+          showToast({
+            kind: 'event',
+            title: language === 'vi' ? 'Khiên Bàn Tay Đá!' : 'Stone Hand Shield!',
+            subtitle:
+              language === 'vi'
+                ? 'Đã giữ nguyên kích thước khối dù thả hơi lệch!'
+                : 'Prevented block slicing on an off-center drop!',
+            accent: '#F59E0B',
+          });
+        }
       }
     },
     [bestScore, incognitoBlocksLeft, language, showToast]
@@ -382,7 +478,7 @@ export default function App() {
     return { currentLandmark: current, nextLandmark: next, altitudeProgress: pct };
   }, [floor]);
 
-  const approxMeters = Math.round(floor * 3.8);
+  const approxMeters = getAltitudeAtFloor(floor);
 
   return (
     <div
@@ -519,6 +615,7 @@ export default function App() {
               didYouMeanArmed={didYouMeanArmed}
               onConsumeDidYouMean={consumeDidYouMean}
               onDropOutcome={handleDropOutcome}
+              onEventStateChange={setEventState}
               onSelectLandmark={handleOpenLandmarkPopup}
               onSelectMascot={handleOpenMascotPopup}
               onStartGame={startNewGame}
@@ -544,7 +641,7 @@ export default function App() {
                 >
                   <span>{language === 'vi' ? `Tầng ${floor}` : `Floor ${floor}`}</span>
                   <span aria-hidden="true" className="opacity-50">·</span>
-                  <span>{approxMeters}m</span>
+                  <span>{formatAltitude(approxMeters, language)} ASL</span>
                   {comboStreak > 0 && (
                     <>
                       <span aria-hidden="true" className="opacity-50">·</span>
@@ -564,6 +661,75 @@ export default function App() {
                         Incognito 2x ({incognitoBlocksLeft})
                       </span>
                     </>
+                  )}
+                  {eventState.feverBlocksLeft > 0 && (
+                    <>
+                      <span aria-hidden="true" className="opacity-50">·</span>
+                      <span className="text-amber-500 font-extrabold">
+                        Fever 2x ({eventState.feverBlocksLeft})
+                      </span>
+                    </>
+                  )}
+                  {eventState.anchorBlocksLeft > 0 && (
+                    <>
+                      <span aria-hidden="true" className="opacity-50">·</span>
+                      <span className="text-teal-500 font-extrabold">
+                        Anchor ({eventState.anchorBlocksLeft})
+                      </span>
+                    </>
+                  )}
+                  {eventState.stoneShieldCharges > 0 && (
+                    <>
+                      <span aria-hidden="true" className="opacity-50">·</span>
+                      <span className="text-emerald-500 font-extrabold">
+                        Shield x{eventState.stoneShieldCharges}
+                      </span>
+                    </>
+                  )}
+                  {eventState.stormPhase === 'warning' && (
+                    <>
+                      <span aria-hidden="true" className="opacity-50">·</span>
+                      <span className="text-sky-500 font-extrabold animate-pulse">
+                        {language === 'vi' ? 'Gió lốc sắp tới!' : 'Storm incoming!'}
+                      </span>
+                    </>
+                  )}
+                  {eventState.stormPhase === 'active' && (
+                    <>
+                      <span aria-hidden="true" className="opacity-50">·</span>
+                      <span className="text-sky-500 font-extrabold">
+                        Storm ({eventState.stormBlocksLeft})
+                      </span>
+                    </>
+                  )}
+                </div>
+
+                {/* DEVFEST Letter Hunt Progress */}
+                <div className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-slate-200/70 bg-white/75 px-2 py-0.5 backdrop-blur-xs dark:border-slate-700/70 dark:bg-slate-900/60">
+                  {DEVFEST_WORD.split('').map((ch, idx) => {
+                    const collected = idx < eventState.devfestProgress;
+                    const googleColors = ['#4285F4', '#EA4335', '#FBBC04', '#34A853'];
+                    const color = googleColors[idx % googleColors.length];
+                    return (
+                      <span
+                        key={`${ch}-${idx}`}
+                        style={collected ? { backgroundColor: color, color: '#FFFFFF' } : undefined}
+                        className={`inline-flex h-4 w-4 items-center justify-center rounded-sm font-mono-tabular text-[10px] font-extrabold transition-colors ${
+                          collected
+                            ? 'shadow-2xs'
+                            : isIncognito
+                              ? 'bg-slate-800 text-slate-500'
+                              : 'bg-slate-200/80 text-slate-400'
+                        }`}
+                      >
+                        {ch}
+                      </span>
+                    );
+                  })}
+                  {eventState.devfestCycles > 0 && (
+                    <span className="ml-0.5 font-mono-tabular text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+                      x{eventState.devfestCycles}
+                    </span>
                   )}
                 </div>
               </div>
@@ -695,8 +861,8 @@ export default function App() {
                   <div className="mt-1.5 flex items-center justify-center gap-2 font-sans text-xs font-semibold tabular-nums text-slate-500">
                     <span>
                       {language === 'vi'
-                        ? `${approxMeters}m (${floor} tầng)`
-                        : `${approxMeters}m (${floor} floors)`}
+                        ? `${formatAltitude(approxMeters, 'vi', true)} (${floor} tầng)`
+                        : `${formatAltitude(approxMeters, 'en', true)} (${floor} floors)`}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span>Max {maxComboRun}x</span>
@@ -840,7 +1006,7 @@ export default function App() {
               <Map className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">
                 {nextLandmark
-                  ? `T${nextLandmark.floor} · ${nextLandmark.altitudeMeters}m`
+                  ? `T${nextLandmark.floor} · ${formatAltitude(nextLandmark.altitudeMeters, language)}`
                   : `${unlockedLandmarkIds.length}/7`}
               </span>
             </button>
@@ -945,7 +1111,7 @@ export default function App() {
                                 : 'Next (tap to view)'}
                           </span>
                           <span className="font-display font-bold tabular-nums">
-                            {language === 'vi' ? `Tầng ${nextLandmark.floor}` : `F${nextLandmark.floor}`} · {nextLandmark.altitudeMeters}m
+                            {language === 'vi' ? `Tầng ${nextLandmark.floor}` : `F${nextLandmark.floor}`} · {formatAltitude(nextLandmark.altitudeMeters, language)}
                           </span>
                         </div>
                         <p className="mt-0.5 font-display text-sm font-bold truncate">
@@ -975,8 +1141,8 @@ export default function App() {
                       </p>
                       <p className={isIncognito ? 'text-slate-400 mt-1' : 'text-slate-500 mt-1'}>
                         {language === 'vi'
-                          ? 'Tháp của bạn đang vươn cao trên tầng mây 200m+ vịnh Đà Nẵng.'
-                          : 'Your tower now rises above the 200m+ cloud horizon over Da Nang Bay.'}
+                          ? 'Tháp của bạn đang vươn cao vượt mốc 1.414m so với mực nước biển trên đỉnh Bà Nà.'
+                          : 'Your tower now rises past 1,414m above sea level over Ba Na Hills.'}
                       </p>
                     </div>
                   )}
@@ -1215,6 +1381,17 @@ export default function App() {
                   {language === 'vi'
                     ? 'Mỗi ván có 1 lần bật Auto-Correct trước khi thả (phím Q / nút Auto 1x) và thêm 1 cơ hội Cứu tháp Auto-Correct (1/1) ngay khi lỡ rơi khỏi tháp để căn thẳng Perfect và chơi tiếp.'
                     : 'Each run grants 1 in-play Auto-Correct (Q / Auto 1x) plus 1 post-death Auto-Correct Rescue (1/1) on Game Over to snap the missed floor to Perfect and continue.'}
+                </p>
+              </div>
+
+              <div>
+                <h3 className="font-display font-bold">
+                  {language === 'vi' ? '03. Sự kiện trong ván (DEVFEST, Khối Vàng, Bão & Beat)' : '03. In-Run Events (DEVFEST, Golden, Storm & Beat)'}
+                </h3>
+                <p className={isIncognito ? 'text-slate-300 mt-1' : 'text-slate-600 mt-1'}>
+                  {language === 'vi'
+                    ? 'Thu thập đủ 7 chữ DEVFEST nhận +10 điểm & +SIZE; Khối Vàng mỗi 12 tầng (+5 điểm, Perfect kích Fever 2x); 5 Perfect kích Khối Neo giảm 50% rung gió; vượt Gió lốc Sơn Trà nhận +8 điểm; chạm địa danh nhận buff riêng; thả đúng nhịp ♪ BEAT nhận +2/+3 điểm.'
+                    : 'Collect all 7 DEVFEST letters for +10 pts & +SIZE; Golden Blocks every 12 floors (+5 pts, Perfect triggers 2x Fever); 5 Perfects grant Anchor (-50% wind sway); survive Son Tra Storm for +8 pts; landmarks grant themed buffs; drop on the ♪ BEAT for +2/+3 pts.'}
                 </p>
               </div>
 

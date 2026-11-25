@@ -1,4 +1,5 @@
 import { DaNangLandmark, Language } from '../types/game';
+import { formatAltitude } from '../data/landmarks';
 import { getCleanLandmarkCanvas } from '../components/DaNangLandmarkModel';
 
 export interface StickerHitBox {
@@ -85,11 +86,12 @@ export function drawDaNangLandmarkOnCanvas(
       : '#64748B';
   ctx.fillText(name, pinX + 10, screenY - 3);
 
+  const elevationLabel = `F${landmark.floor} · ${formatAltitude(landmark.altitudeMeters, lang)} ASL`;
   ctx.font = `700 ${isCompact ? '9.5px' : '10.5px'} "Plus Jakarta Sans", sans-serif`;
-  ctx.strokeText(`F${landmark.floor} · ${landmark.altitudeMeters}m`, pinX + 10, screenY + 3);
+  ctx.strokeText(elevationLabel, pinX + 10, screenY + 3);
   ctx.fillStyle = isReached ? landmark.accentHex : isIncognito ? '#64748B' : '#94A3B8';
   ctx.textBaseline = 'top';
-  ctx.fillText(`F${landmark.floor} · ${landmark.altitudeMeters}m`, pinX + 10, screenY + 3);
+  ctx.fillText(elevationLabel, pinX + 10, screenY + 3);
 
   // Right die-cut illustrated sticker
   const cutout = getCleanLandmarkCanvas(landmark.id);

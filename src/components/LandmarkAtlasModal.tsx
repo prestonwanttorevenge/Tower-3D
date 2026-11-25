@@ -1,6 +1,6 @@
 import React from 'react';
 import { X, MapPin, CheckCircle2, Lock, ChevronRight } from 'lucide-react';
-import { DANANG_LANDMARKS } from '../data/landmarks';
+import { DANANG_LANDMARKS, formatAltitude } from '../data/landmarks';
 import { DaNangLandmark, Language } from '../types/game';
 import { DaNangLandmarkModel } from './DaNangLandmarkModel';
 
@@ -49,8 +49,8 @@ export const LandmarkAtlasModal: React.FC<LandmarkAtlasModalProps> = ({
           <div>
             <h2 id="atlas-modal-title" className="font-display text-base sm:text-lg font-bold">
               {language === 'vi'
-                ? '7 Biểu tượng Đà Nẵng theo Độ cao'
-                : '7 Da Nang Altitude Signatures'}
+                ? '7 Biểu tượng Đà Nẵng theo Cao độ Mực nước biển'
+                : '7 Da Nang Landmarks by Sea-Level Elevation'}
             </h2>
             <p className={`text-xs mt-0.5 ${isIncognito ? 'text-slate-400' : 'text-slate-500'}`}>
               {language === 'vi'
@@ -135,7 +135,7 @@ export const LandmarkAtlasModal: React.FC<LandmarkAtlasModalProps> = ({
                     }`}
                   >
                     <span className="shrink-0 font-semibold">
-                      F{landmark.floor} · {landmark.altitudeMeters}m
+                      F{landmark.floor} · {formatAltitude(landmark.altitudeMeters, language, true)}
                     </span>
                     <span className="hidden sm:inline" aria-hidden="true">
                       ·

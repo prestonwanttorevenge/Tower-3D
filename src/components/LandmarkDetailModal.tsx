@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, MapPin, CheckCircle2, Lock } from 'lucide-react';
 import { DaNangLandmark, Language } from '../types/game';
+import { formatAltitude } from '../data/landmarks';
 import { DaNangLandmarkModel } from './DaNangLandmarkModel';
 
 interface LandmarkDetailModalProps {
@@ -45,7 +46,7 @@ export const LandmarkDetailModal: React.FC<LandmarkDetailModalProps> = ({
           <div className="flex items-center gap-2 text-xs font-display font-bold tabular-nums">
             <MapPin className="h-4 w-4 shrink-0" style={{ color: landmark.accentHex }} />
             <span className="font-bold" style={{ color: landmark.accentHex }}>
-              F{landmark.floor} · {landmark.altitudeMeters}m
+              F{landmark.floor} · {formatAltitude(landmark.altitudeMeters, language, true)}
             </span>
             <span aria-hidden="true" className="text-slate-400">
               ·

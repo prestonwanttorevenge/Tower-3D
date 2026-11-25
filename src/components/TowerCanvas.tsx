@@ -12,6 +12,17 @@ import {
   TowerBlock,
 } from '../types/game';
 import { DANANG_LANDMARKS } from '../data/landmarks';
+import {
+  ActiveEventState,
+  DropEventSummary,
+  advanceStormWarning,
+  createInitialEventState,
+  getBeatPhase,
+  getNextBlockTraits,
+  getWindModifiers,
+  isOnBeat,
+  resolveDropEvents,
+} from '../data/gameEvents';
 import { drawDaNangLandmarkOnCanvas, StickerHitBox } from '../canvas/landmarkArt';
 import { dragonMascotRenderer } from '../three/DragonMascotRenderer';
 
@@ -25,6 +36,8 @@ export interface DropOutcome {
   comboStreak: number;
   blockWidthRatio: number;
   reachedLandmark: DaNangLandmark | null;
+  eventState: ActiveEventState;
+  eventSummary: DropEventSummary | null;
   gameOver: boolean;
 }
 
@@ -37,6 +50,7 @@ interface TowerCanvasProps {
   didYouMeanArmed: boolean;
   onConsumeDidYouMean: () => void;
   onDropOutcome: (outcome: DropOutcome) => void;
+  onEventStateChange?: (state: ActiveEventState) => void;
   onSelectLandmark: (landmark: DaNangLandmark) => void;
   onSelectMascot: () => void;
   onStartGame: () => void;
@@ -68,6 +82,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
   didYouMeanArmed,
   onConsumeDidYouMean,
   onDropOutcome,
+  onEventStateChange,
   onSelectLandmark,
   onSelectMascot,
   onStartGame,
@@ -104,6 +119,8 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
   const targetCameraYRef = useRef<number>(0);
   const comboRef = useRef<number>(0);
   const lastTimeRef = useRef<number>(0);
+  const lastRenderTimeRef = useRef<number>(0);
+  const eventStateRef = useRef<ActiveEventState>(createInitialEventState());
 
   const gameStateRef = useRef(gameState);
   const gameModeRef = useRef(gameMode);
@@ -111,6 +128,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
   const incognitoRef = useRef(isIncognito);
   const pausedRef = useRef(isPaused);
   const didYouMeanRef = useRef(didYouMeanArmed);
+  const onEventStateChangeRef = useRef(onEventStateChange);
 
   gameStateRef.current = gameState;
   gameModeRef.current = gameMode;
@@ -118,6 +136,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
   incognitoRef.current = isIncognito;
   pausedRef.current = isPaused;
   didYouMeanRef.current = didYouMeanArmed;
+  onEventStateChangeRef.current = onEventStateChange;
 
   const initTower = useCallback(() => {
     const baseColor = getBlockColor(0);
@@ -149,6 +168,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
     cameraYRef.current = 0;
     targetCameraYRef.current = 0;
     comboRef.current = 0;
+    eventStateRef.current = createInitialEventState();
 
     const firstColor = getBlockColor(1);
     movingRef.current = {
@@ -171,8 +191,12 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
     const nextIndex = topBlock.index + 1;
     const axis: 'x' | 'z' = nextIndex % 2 === 1 ? 'x' : 'z';
     const startSign: 1 | -1 = nextIndex % 4 < 2 ? -1 : 1;
-    const color = getBlockColor(nextIndex);
-    const speed = 225 + Math.min(nextIndex * 6.5, 255);
+    const traits = getNextBlockTraits(nextIndex, eventStateRef.current.devfestProgress);
+    const color = traits.isGolden
+      ? { hue: 44, saturation: 92, lightness: 58 }
+      : getBlockColor(nextIndex);
+    const baseSpeed = 225 + Math.min(nextIndex * 6.5, 255);
+    const speed = traits.isGolden ? Math.round(baseSpeed * 1.15) : baseSpeed;
 
     movingRef.current = {
       x: axis === 'x' ? startSign * SWING_BOUND : topBlock.x,
@@ -183,6 +207,8 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       direction: startSign === -1 ? 1 : -1,
       speed,
       ...color,
+      letter: traits.letter ?? undefined,
+      isGolden: traits.isGolden || undefined,
     };
   }, []);
 
@@ -230,12 +256,21 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         comboStreak: 0,
         blockWidthRatio: (prev.width * prev.depth) / (INITIAL_SIZE * INITIAL_SIZE),
         reachedLandmark: null,
+        eventState: eventStateRef.current,
+        eventSummary: null,
         gameOver: true,
       });
       return;
     }
 
     const nextIndex = prev.index + 1;
+    const reachedLandmark =
+      gameModeRef.current === 'DANANG'
+        ? (DANANG_LANDMARKS.find((lm) => lm.floor === nextIndex) ?? null)
+        : null;
+    const wasOffCenter = !isNaturalPerfect && !canAutoCorrect;
+    const willUseStoneShield = wasOffCenter && eventStateRef.current.stoneShieldCharges > 0;
+
     let newX = prev.x;
     let newZ = prev.z;
     let newWidth = moving.width;
@@ -276,6 +311,21 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
             : incognitoRef.current
               ? '#38BDF8'
               : '#FFFFFF',
+      });
+    } else if (willUseStoneShield) {
+      comboRef.current = 0;
+      newX = prev.x;
+      newZ = prev.z;
+      newWidth = prev.width;
+      newDepth = prev.depth;
+      ripplesRef.current.push({
+        x: newX,
+        z: newZ,
+        yIndex: nextIndex,
+        width: newWidth,
+        depth: newDepth,
+        progress: 0,
+        color: '#F59E0B',
       });
     } else {
       comboRef.current = 0;
@@ -326,6 +376,31 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       }
     }
 
+    const eventSummary = resolveDropEvents({
+      state: eventStateRef.current,
+      floor: nextIndex,
+      isPerfect,
+      wasOffCenter,
+      comboStreak: comboRef.current,
+      blockTraits: {
+        isGolden: Boolean(moving.isGolden),
+        letter: moving.letter ?? null,
+      },
+      reachedLandmarkId: reachedLandmark ? reachedLandmark.id : null,
+      onBeat: isOnBeat(lastRenderTimeRef.current || performance.now()),
+    });
+    eventStateRef.current = eventSummary.nextState;
+
+    if (eventSummary.extraSizeGain > 0) {
+      const beforeW = newWidth;
+      const beforeD = newDepth;
+      newWidth = Math.min(INITIAL_SIZE, newWidth + eventSummary.extraSizeGain);
+      newDepth = Math.min(INITIAL_SIZE, newDepth + eventSummary.extraSizeGain);
+      if (newWidth > beforeW || newDepth > beforeD) {
+        didExpandSize = true;
+      }
+    }
+
     // Score calculation: Perfect grants significantly higher points than normal
     let basePoints = 1;
     if (isPerfect) {
@@ -334,7 +409,9 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       else if (comboRef.current === 2) basePoints = 4;
       else basePoints = 3;
     }
-    const totalPoints = basePoints * (incognitoRef.current ? 2 : 1);
+    const totalPoints =
+      basePoints * (incognitoRef.current ? 2 : 1) * eventSummary.scoreMultiplier +
+      eventSummary.bonusPoints;
 
     const placedBlock: TowerBlock = {
       index: nextIndex,
@@ -347,18 +424,27 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       lightness: moving.lightness,
       isPerfect,
       wasAutoCorrected,
+      letter: moving.letter,
+      isGolden: moving.isGolden,
+      isAnchored: eventSummary.triggeredAnchor || undefined,
     };
 
     stack.push(placedBlock);
     targetCameraYRef.current = Math.max(0, (nextIndex - 3) * BLOCK_HEIGHT);
 
-    const reachedLandmark =
-      gameModeRef.current === 'DANANG'
-        ? (DANANG_LANDMARKS.find((lm) => lm.floor === nextIndex) ?? null)
-        : null;
     const isTenFloorMilestone = nextIndex > 0 && nextIndex % 10 === 0 && !reachedLandmark;
     const isMilestone = Boolean(reachedLandmark || isTenFloorMilestone);
     const milestoneColor = reachedLandmark ? reachedLandmark.accentHex : '#F59E0B';
+
+    const eventTags: string[] = [];
+    if (eventSummary.completedDevfest) eventTags.push('DEVFEST! +10');
+    else if (eventSummary.collectedLetter) eventTags.push(`+${eventSummary.collectedLetter}`);
+    if (eventSummary.triggeredFever) eventTags.push('GOLD +5 · FEVER 2x');
+    else if (eventSummary.hitGoldenBlock) eventTags.push('GOLD +5');
+    if (eventSummary.completedStorm) eventTags.push('STORM +8');
+    if (eventSummary.usedStoneShield) eventTags.push('SHIELD');
+    if (eventSummary.triggeredAnchor) eventTags.push('ANCHOR');
+    if (eventSummary.beatBonus > 0) eventTags.push(`♪ BEAT +${eventSummary.beatBonus}`);
 
     if (canvasRef.current) {
       const rect = canvasRef.current.getBoundingClientRect();
@@ -378,6 +464,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         text: isPerfect
           ? `+${totalPoints} PERFECT${comboRef.current > 1 ? ` ${comboRef.current}x` : '!'}${didExpandSize ? ' · +SIZE' : ''}`
           : `+${totalPoints}`,
+        subtext: eventTags.length > 0 ? eventTags.join(' · ') : undefined,
         color: isPerfect
           ? wasAutoCorrected
             ? '#2563EB'
@@ -386,11 +473,13 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
               : incognitoRef.current
                 ? '#38BDF8'
                 : '#D97706'
-          : incognitoRef.current
-            ? '#CBD5E1'
-            : '#475569',
+          : eventSummary.hitGoldenBlock || eventSummary.completedDevfest
+            ? '#D97706'
+            : incognitoRef.current
+              ? '#CBD5E1'
+              : '#475569',
         life: 0,
-        maxLife: 0.85,
+        maxLife: 0.9,
       });
     }
 
@@ -424,7 +513,15 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       });
     }
 
-    if (canvasRef.current && (isPerfect || isMilestone)) {
+    const isCelebration =
+      isPerfect ||
+      isMilestone ||
+      eventSummary.completedDevfest ||
+      eventSummary.triggeredFever ||
+      eventSummary.completedStorm ||
+      eventSummary.triggeredAnchor;
+
+    if (canvasRef.current && isCelebration) {
       const rect = canvasRef.current.getBoundingClientRect();
       const isoScale = Math.min(1, Math.max(0.56, Math.min((rect.width - 28) / 480, (rect.height - 32) / 570)));
       const originX = rect.width * 0.5;
@@ -434,7 +531,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         originY +
         ((newX + newZ) * 0.45 - (nextIndex + 1) * BLOCK_HEIGHT + cameraYRef.current) * isoScale;
 
-      const count = isMilestone ? 8 : 7;
+      const count = isMilestone || eventSummary.completedDevfest ? 10 : 7;
       for (let i = 0; i < count; i++) {
         const side = i % 2 === 0 ? -1 : 1;
         const spread = 0.25 + (i / count) * 0.95;
@@ -463,6 +560,8 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       comboStreak: comboRef.current,
       blockWidthRatio: (newWidth * newDepth) / (INITIAL_SIZE * INITIAL_SIZE),
       reachedLandmark,
+      eventState: eventSummary.nextState,
+      eventSummary,
       gameOver: false,
     });
   }, [onConsumeDidYouMean, onDropOutcome, spawnNextMovingBlock]);
@@ -589,6 +688,13 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       };
     }
 
+    eventStateRef.current = {
+      ...eventStateRef.current,
+      stormPhase: 'idle',
+      stormWarningRemaining: 0,
+      stormBlocksLeft: 0,
+    };
+
     spawnNextMovingBlock(rescuedBlock);
 
     onDropOutcome({
@@ -599,6 +705,8 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       comboStreak: comboRef.current,
       blockWidthRatio: (newWidth * newDepth) / (INITIAL_SIZE * INITIAL_SIZE),
       reachedLandmark,
+      eventState: eventStateRef.current,
+      eventSummary: null,
       gameOver: false,
     });
   }, [rescueSignal, onDropOutcome, spawnNextMovingBlock]);
@@ -659,11 +767,12 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
 
     let frameWindStrength = 0;
     let frameWindWave = 0;
+    let frameSwayMultiplier = 1;
 
     const getWindSwayOffset = (wyUnits: number, isoScale: number) => {
       if (frameWindStrength <= 0.005 || wyUnits <= 3) return 0;
       const heightRatio = Math.min(1.45, Math.max(0, wyUnits - 3) / 24);
-      return frameWindWave * frameWindStrength * Math.pow(heightRatio, 1.18) * 15 * isoScale;
+      return frameWindWave * frameWindStrength * Math.pow(heightRatio, 1.18) * 15 * isoScale * frameSwayMultiplier;
     };
 
     const toIso = (
@@ -698,7 +807,10 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       camY: number,
       isoScale: number,
       alpha = 1,
-      highlightAutoCorrect = false
+      highlightAutoCorrect = false,
+      letter?: string,
+      isGolden?: boolean,
+      isAnchored?: boolean
     ) => {
       const hw = w / 2;
       const hd = d / 2;
@@ -743,15 +855,34 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       ctx.fillStyle = `hsl(${hue}, ${sat}%, ${Math.max(20, light - 16)}%)`;
       ctx.fill();
 
-      ctx.strokeStyle = highlightAutoCorrect
-        ? 'rgba(66, 133, 244, 0.7)'
-        : 'rgba(255, 255, 255, 0.22)';
-      ctx.lineWidth = highlightAutoCorrect ? 1.5 : 0.8;
+      ctx.strokeStyle = isGolden
+        ? 'rgba(251, 191, 36, 0.95)'
+        : isAnchored
+          ? 'rgba(20, 184, 166, 0.85)'
+          : highlightAutoCorrect
+            ? 'rgba(66, 133, 244, 0.7)'
+            : 'rgba(255, 255, 255, 0.22)';
+      ctx.lineWidth = isGolden ? 1.8 : isAnchored || highlightAutoCorrect ? 1.5 : 0.8;
       ctx.beginPath();
       ctx.moveTo(tLeft.x, tLeft.y);
       ctx.lineTo(tFront.x, tFront.y);
       ctx.lineTo(tRight.x, tRight.y);
       ctx.stroke();
+
+      if ((letter || isGolden) && alpha > 0.45 && w > 24 && d > 24) {
+        const cxTop = (tBack.x + tFront.x) * 0.5;
+        const cyTop = (tBack.y + tFront.y) * 0.5;
+        const badge = letter ?? '★';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `800 ${Math.round(13 * isoScale)}px "Bricolage Grotesque", "Plus Jakarta Sans", sans-serif`;
+        ctx.lineJoin = 'round';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(15, 23, 42, 0.48)';
+        ctx.strokeText(badge, cxTop, cyTop);
+        ctx.fillStyle = isGolden ? '#FEF08A' : '#FFFFFF';
+        ctx.fillText(badge, cxTop, cyTop);
+      }
 
       ctx.restore();
     };
@@ -820,6 +951,16 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
 
       const dt = lastTimeRef.current ? Math.min((timeMs - lastTimeRef.current) / 1000, 0.05) : 0.016;
       lastTimeRef.current = timeMs;
+      lastRenderTimeRef.current = timeMs;
+
+      if (gameStateRef.current === 'PLAYING' && !pausedRef.current) {
+        const prevStormPhase = eventStateRef.current.stormPhase;
+        const nextEv = advanceStormWarning(eventStateRef.current, dt);
+        eventStateRef.current = nextEv;
+        if (prevStormPhase === 'warning' && nextEv.stormPhase === 'active') {
+          onEventStateChangeRef.current?.(nextEv);
+        }
+      }
 
       const incognito = incognitoRef.current;
       const stack = stackRef.current;
@@ -832,10 +973,12 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       const camY = cameraYRef.current;
 
       // High-altitude wind strength + gust envelope (activates from Floor 20 onward)
-      frameWindStrength =
-        currentFloors >= 20 ? Math.min(1, 0.22 + (currentFloors - 20) / 20) : 0;
-      const visualWindStrength =
-        currentFloors >= 20 ? Math.min(1, 0.28 + (currentFloors - 20) / 15) : 0;
+      const { windStrengthBoost, swayMultiplier } = getWindModifiers(eventStateRef.current);
+      frameSwayMultiplier = swayMultiplier;
+      const baseWind = currentFloors >= 20 ? Math.min(1, 0.22 + (currentFloors - 20) / 20) : 0;
+      frameWindStrength = Math.min(1.35, baseWind + windStrengthBoost);
+      const baseVisualWind = currentFloors >= 20 ? Math.min(1, 0.28 + (currentFloors - 20) / 15) : 0;
+      const visualWindStrength = Math.min(1.35, baseVisualWind + windStrengthBoost);
       const gustEnvelope = 0.62 + 0.38 * Math.sin(timeMs * 0.00095);
       frameWindWave =
         (Math.sin(timeMs * 0.0019) * 0.7 + Math.sin(timeMs * 0.0044 + 1.1) * 0.3) *
@@ -1063,7 +1206,10 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
           camY,
           isoScale,
           1,
-          b.wasAutoCorrected
+          b.wasAutoCorrected,
+          b.letter,
+          b.isGolden,
+          b.isAnchored
         );
       }
 
@@ -1129,7 +1275,11 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
           originY,
           camY,
           isoScale,
-          0.97
+          0.97,
+          false,
+          moving.letter,
+          moving.isGolden,
+          false
         );
       }
 
@@ -1322,6 +1472,54 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         ctx.fillText(pop.text, pop.x, floatY + 1.5);
         ctx.fillStyle = pop.color;
         ctx.fillText(pop.text, pop.x, floatY);
+        if (pop.subtext) {
+          ctx.font = '800 11px "Plus Jakarta Sans", sans-serif';
+          ctx.lineWidth = 2.8;
+          ctx.strokeText(pop.subtext, pop.x, floatY + 15);
+          ctx.fillStyle = pop.color;
+          ctx.fillText(pop.subtext, pop.x, floatY + 15);
+        }
+        ctx.restore();
+      }
+
+      if (isPlaying) {
+        const beatPhase = getBeatPhase(timeMs);
+        const beatHit = isOnBeat(timeMs);
+        const pulse = beatHit ? 1 : 0.45 + 0.35 * Math.cos(beatPhase * Math.PI * 2);
+        const pillW = 76;
+        const pillH = 22;
+        const pillX = w * 0.5 - pillW * 0.5;
+        const pillY = h - 32;
+
+        ctx.save();
+        ctx.fillStyle = beatHit
+          ? 'rgba(16, 185, 129, 0.92)'
+          : incognito
+            ? 'rgba(30, 41, 59, 0.72)'
+            : 'rgba(255, 255, 255, 0.84)';
+        ctx.strokeStyle = beatHit
+          ? 'rgba(5, 150, 105, 0.95)'
+          : incognito
+            ? 'rgba(71, 85, 105, 0.7)'
+            : 'rgba(203, 213, 225, 0.85)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.roundRect(pillX, pillY, pillW, pillH, 999);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = beatHit ? '#FFFFFF' : '#10B981';
+        ctx.globalAlpha = pulse;
+        ctx.beginPath();
+        ctx.arc(pillX + 13, pillY + pillH * 0.5, beatHit ? 4.2 : 3.2, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.globalAlpha = 1;
+        ctx.font = '700 10px "JetBrains Mono", monospace';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = beatHit ? '#FFFFFF' : incognito ? '#CBD5E1' : '#334155';
+        ctx.fillText('♪ BEAT', pillX + 22, pillY + pillH * 0.5 + 0.5);
         ctx.restore();
       }
 

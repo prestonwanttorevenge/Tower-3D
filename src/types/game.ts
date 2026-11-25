@@ -17,6 +17,9 @@ export interface TowerBlock {
   lightness: number;
   isPerfect: boolean;
   wasAutoCorrected?: boolean;
+  letter?: string;
+  isGolden?: boolean;
+  isAnchored?: boolean;
 }
 
 export interface MovingBlock {
@@ -30,6 +33,8 @@ export interface MovingBlock {
   hue: number;
   saturation: number;
   lightness: number;
+  letter?: string;
+  isGolden?: boolean;
 }
 
 export interface FallingPiece {

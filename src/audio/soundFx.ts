@@ -396,6 +396,30 @@ class SoundEffectsEngine {
       this.jumpChime(freq, now + idx * 0.075, 0.18, 0.19, 1.08, 0.03, 0.22);
     });
   }
+
+  public playEventReward() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.isMuted) return;
+    const now = ctx.currentTime;
+    [587.33, 783.99, 1046.5, 1318.51].forEach((freq, idx) => {
+      this.sparkleNote(freq, now + idx * 0.048, 0.24, 0.18, 0.34);
+    });
+  }
+
+  public playLetterCollect() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.isMuted) return;
+    const now = ctx.currentTime;
+    this.sparkleNote(880, now, 0.12, 0.14, 0.22);
+    this.sparkleNote(1174.66, now + 0.04, 0.16, 0.15, 0.28);
+  }
+
+  public playBeatAccent() {
+    const ctx = this.ensureContext();
+    if (!ctx || this.isMuted) return;
+    const now = ctx.currentTime;
+    this.sparkleNote(1318.51, now + 0.015, 0.14, 0.11, 0.26);
+  }
 }
 
 export const soundFx = new SoundEffectsEngine();
