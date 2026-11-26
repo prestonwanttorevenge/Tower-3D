@@ -5,11 +5,15 @@ import { pathToFileURL } from 'node:url';
 import {
   DeviceRecord,
   EventConfig,
+  EventMode,
   RunRecord,
   RunTelemetry,
+  buildLeaderboard,
   generateClaimCode,
   getAltitudeAtFloor,
   getBestLandmarkId,
+  getDeviceRankFloor,
+  getDeviceRankScore,
   toPublicConfig,
   validateRunTelemetry,
 } from './rules.js';
@@ -111,6 +115,10 @@ export function createApp(options: ServerOptions = {}) {
           bestFloor: 0,
           bestAltitudeMeters: 0,
           bestLandmarkId: null,
+          leaderboardScore: 0,
+          leaderboardFloor: 0,
+          leaderboardAltitudeMeters: 0,
+          leaderboardLandmarkId: null,
           claimed: false,
           claimedAt: null,
           duplicateFp: hasDuplicateFp,
@@ -126,17 +134,14 @@ export function createApp(options: ServerOptions = {}) {
         device.updatedAt = now;
       }
 
+      let effectiveMode: EventMode = config.mode;
       if (config.mode === 'BOOTH') {
-        if (device.claimed) {
-          res.status(403).json({ error: 'Device already claimed prize', code: 'ALREADY_CLAIMED' });
-          return;
-        }
         const allowed = config.maxAttempts + device.bonusAttempts;
-        if (device.attemptsUsed >= allowed) {
-          res.status(403).json({ error: 'Attempts exhausted', code: 'ATTEMPTS_EXHAUSTED' });
-          return;
+        const isOfficialBoothRun = !device.claimed && device.attemptsUsed < allowed;
+        effectiveMode = isOfficialBoothRun ? 'BOOTH' : 'FREE_PLAY';
+        if (isOfficialBoothRun) {
+          device.attemptsUsed += 1;
         }
-        device.attemptsUsed += 1;
       }
 
       const runId = `run_${crypto.randomUUID()}`;
@@ -145,7 +150,7 @@ export function createApp(options: ServerOptions = {}) {
         deviceId: cleanId,
         fpHash: cleanFp,
         nickname: cleanName,
-        mode: config.mode,
+        mode: effectiveMode,
         startedAt: now,
         finishedAt: null,
         telemetry: null,
@@ -159,7 +164,7 @@ export function createApp(options: ServerOptions = {}) {
         runId,
         attemptNumber: device.attemptsUsed,
         maxAttempts: config.maxAttempts + device.bonusAttempts,
-        mode: config.mode,
+        mode: effectiveMode,
         device,
       });
     } catch (err) {
@@ -203,15 +208,29 @@ export function createApp(options: ServerOptions = {}) {
       if (!validation.valid) {
         device.flagged = true;
         device.flagReason = validation.flagReason;
-      } else if (run.mode === 'BOOTH') {
+      } else {
         if (
-          telemetry.score > device.bestScore ||
-          (telemetry.score === device.bestScore && telemetry.floor > device.bestFloor)
+          run.mode === 'BOOTH' &&
+          !device.claimed &&
+          (telemetry.score > device.bestScore ||
+            (telemetry.score === device.bestScore && telemetry.floor > device.bestFloor))
         ) {
           device.bestScore = telemetry.score;
           device.bestFloor = telemetry.floor;
           device.bestAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
           device.bestLandmarkId = getBestLandmarkId(telemetry.floor);
+        }
+
+        const curRankScore = getDeviceRankScore(device);
+        const curRankFloor = getDeviceRankFloor(device);
+        if (
+          telemetry.score > curRankScore ||
+          (telemetry.score === curRankScore && telemetry.floor > curRankFloor)
+        ) {
+          device.leaderboardScore = telemetry.score;
+          device.leaderboardFloor = telemetry.floor;
+          device.leaderboardAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
+          device.leaderboardLandmarkId = getBestLandmarkId(telemetry.floor);
         }
       }
 
@@ -226,6 +245,16 @@ export function createApp(options: ServerOptions = {}) {
       });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message, code: 'FINISH_RUN_ERROR' });
+    }
+  });
+
+  app.get('/api/leaderboard', async (req, res) => {
+    try {
+      const deviceId = String(req.query.deviceId || '').trim() || undefined;
+      const devices = await store.listDevices();
+      res.json(buildLeaderboard(devices, deviceId));
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message, code: 'LEADERBOARD_ERROR' });
     }
   });
 

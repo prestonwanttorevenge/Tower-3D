@@ -3,12 +3,17 @@ import {
   DEFAULT_EVENT_CONFIG,
   DeviceRecord,
   EventConfig,
+  EventMode,
   FinishRunResponse,
+  LeaderboardResponse,
   RunRecord,
   RunTelemetry,
   SessionResponse,
   StartRunResponse,
+  buildLeaderboard,
   generateClaimCode,
+  getDeviceRankFloor,
+  getDeviceRankScore,
   toPublicConfig,
   validateRunTelemetry,
 } from './boothRules';
@@ -164,6 +169,10 @@ export const boothApi = {
         bestFloor: 0,
         bestAltitudeMeters: 0,
         bestLandmarkId: null,
+        leaderboardScore: 0,
+        leaderboardFloor: 0,
+        leaderboardAltitudeMeters: 0,
+        leaderboardLandmarkId: null,
         claimed: false,
         claimedAt: null,
         duplicateFp: hasDuplicateFp,
@@ -179,15 +188,14 @@ export const boothApi = {
       device.updatedAt = now;
     }
 
+    let effectiveMode: EventMode = db.config.mode;
     if (db.config.mode === 'BOOTH') {
-      if (device.claimed) {
-        throw new BoothApiError('Thiết bị này đã xác nhận nhận quà.', 'ALREADY_CLAIMED', 403);
-      }
       const allowed = db.config.maxAttempts + device.bonusAttempts;
-      if (device.attemptsUsed >= allowed) {
-        throw new BoothApiError('Thiết bị đã dùng hết lượt nhận quà.', 'ATTEMPTS_EXHAUSTED', 403);
+      const isOfficialBoothRun = !device.claimed && device.attemptsUsed < allowed;
+      effectiveMode = isOfficialBoothRun ? 'BOOTH' : 'FREE_PLAY';
+      if (isOfficialBoothRun) {
+        device.attemptsUsed += 1;
       }
-      device.attemptsUsed += 1;
     }
 
     const runId = `run_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -197,7 +205,7 @@ export const boothApi = {
       deviceId,
       fpHash,
       nickname: cleanName,
-      mode: db.config.mode,
+      mode: effectiveMode,
       startedAt: now,
       finishedAt: null,
       telemetry: null,
@@ -210,7 +218,7 @@ export const boothApi = {
       runId,
       attemptNumber: device.attemptsUsed,
       maxAttempts: db.config.maxAttempts + device.bonusAttempts,
-      mode: db.config.mode,
+      mode: effectiveMode,
       device,
     };
   },
@@ -246,15 +254,29 @@ export const boothApi = {
     if (!validation.valid) {
       device.flagged = true;
       device.flagReason = validation.flagReason;
-    } else if (run.mode === 'BOOTH') {
+    } else {
       if (
-        telemetry.score > device.bestScore ||
-        (telemetry.score === device.bestScore && telemetry.floor > device.bestFloor)
+        run.mode === 'BOOTH' &&
+        !device.claimed &&
+        (telemetry.score > device.bestScore ||
+          (telemetry.score === device.bestScore && telemetry.floor > device.bestFloor))
       ) {
         device.bestScore = telemetry.score;
         device.bestFloor = telemetry.floor;
         device.bestAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
         device.bestLandmarkId = getBestLandmarkId(telemetry.floor);
+      }
+
+      const curRankScore = getDeviceRankScore(device);
+      const curRankFloor = getDeviceRankFloor(device);
+      if (
+        telemetry.score > curRankScore ||
+        (telemetry.score === curRankScore && telemetry.floor > curRankFloor)
+      ) {
+        device.leaderboardScore = telemetry.score;
+        device.leaderboardFloor = telemetry.floor;
+        device.leaderboardAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
+        device.leaderboardLandmarkId = getBestLandmarkId(telemetry.floor);
       }
     }
 
@@ -269,6 +291,15 @@ export const boothApi = {
       device,
       config: toPublicConfig(db.config),
     };
+  },
+
+  async getLeaderboard(deviceId?: string): Promise<LeaderboardResponse> {
+    if (!isLocalDemoMode) {
+      const q = deviceId ? `?deviceId=${encodeURIComponent(deviceId)}` : '';
+      return httpJson<LeaderboardResponse>(`/api/leaderboard${q}`);
+    }
+    const db = readDemoDb();
+    return buildLeaderboard(Object.values(db.devices), deviceId);
   },
 
   async adminLogin(pin: string): Promise<{ ok: boolean }> {

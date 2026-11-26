@@ -540,7 +540,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
                         )}
                       </div>
                       <p className="font-mono-tabular text-xs text-[#5F6368]">
-                        Best: <strong className="text-[#202124]">{dev.bestScore} pts</strong> ({dev.bestFloor}F · {dev.bestAltitudeMeters}m) · Lượt: {dev.attemptsUsed}/{maxAllowed}
+                        Best (Quà): <strong className="text-[#202124]">{dev.bestScore} pts</strong> ({dev.bestFloor}F · {dev.bestAltitudeMeters}m)
+                        {(dev.leaderboardScore ?? 0) > dev.bestScore && (
+                          <> · Rank: <strong className="text-[#1A73E8]">{dev.leaderboardScore} pts</strong></>
+                        )} · Lượt: {dev.attemptsUsed}/{maxAllowed}
                       </p>
                     </div>
 

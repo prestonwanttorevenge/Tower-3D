@@ -18,16 +18,19 @@ interface DaNangLandmark3DViewerProps {
 interface ModelTuning {
   yaw?: number;
   scale?: number;
+  metalness?: number;
+  roughness?: number;
+  envMapIntensity?: number;
 }
 
 const LANDMARK_3D_TUNING: Partial<Record<LandmarkArtId, ModelTuning>> = {
-  han_bridge: { yaw: 0, scale: 1.0 },
-  carp_dragon: { yaw: 0, scale: 1.0 },
-  dragon_bridge: { yaw: 0, scale: 1.0 },
-  linh_ung: { yaw: 0, scale: 1.0 },
-  admin_center: { yaw: 0, scale: 1.0 },
-  ban_co_peak: { yaw: 0, scale: 1.0 },
-  golden_bridge: { yaw: 0, scale: 1.0 },
+  han_bridge: { yaw: 0.45, scale: 1.04, metalness: 0.2, roughness: 0.48, envMapIntensity: 0.8 },
+  carp_dragon: { yaw: 0.35, scale: 1.02, metalness: 0.05, roughness: 0.42, envMapIntensity: 0.75 },
+  dragon_bridge: { yaw: Math.PI * 0.42, scale: 1.14, metalness: 0.24, roughness: 0.38, envMapIntensity: 0.88 },
+  linh_ung: { yaw: 0.22, scale: 1.02, metalness: 0.04, roughness: 0.46, envMapIntensity: 0.7 },
+  admin_center: { yaw: 0.3, scale: 1.02, metalness: 0.26, roughness: 0.32, envMapIntensity: 0.9 },
+  ban_co_peak: { yaw: 0.4, scale: 1.04, metalness: 0.03, roughness: 0.72, envMapIntensity: 0.6 },
+  golden_bridge: { yaw: 0.35, scale: 1.1, metalness: 0.14, roughness: 0.58, envMapIntensity: 0.75 },
 };
 
 const DEFAULT_CAM_POS = new THREE.Vector3(2.15, 1.85, 3.15);
@@ -52,6 +55,30 @@ function fetchGlbBuffer(url: string): Promise<ArrayBuffer> {
   });
   glbBufferCache.set(url, promise);
   return promise;
+}
+
+function createSkyBackdropTexture(isIncognito: boolean): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 4;
+  c.height = 256;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createLinearGradient(0, 0, 0, c.height);
+    if (isIncognito) {
+      grad.addColorStop(0, '#090f1d');
+      grad.addColorStop(0.55, '#142038');
+      grad.addColorStop(1, '#1f2e4a');
+    } else {
+      grad.addColorStop(0, '#a8d4ff');
+      grad.addColorStop(0.58, '#e6f2ff');
+      grad.addColorStop(1, '#fff6e8');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, c.width, c.height);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 function createRadialShadowTexture(): THREE.CanvasTexture {
@@ -134,6 +161,7 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
     let resizeObserver: ResizeObserver | null = null;
     let scene: THREE.Scene | null = null;
     let envRT: THREE.WebGLRenderTarget | null = null;
+    let skyTex: THREE.CanvasTexture | null = null;
     let shadowTex: THREE.CanvasTexture | null = null;
     let onControlsStart: (() => void) | null = null;
     let onVisibilityChange: (() => void) | null = null;
@@ -156,21 +184,22 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       );
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.05;
+      renderer.toneMappingExposure = isIncognito ? 1.08 : 1.16;
       renderer.shadowMap.enabled = !isSoftwareGl;
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       container.appendChild(renderer.domElement);
 
       scene = new THREE.Scene();
       const bgHex = isIncognito ? 0x0d1322 : 0xeaf4ff;
-      scene.background = new THREE.Color(bgHex);
-      scene.fog = new THREE.Fog(bgHex, 9, 18);
+      skyTex = createSkyBackdropTexture(isIncognito);
+      scene.background = skyTex;
+      scene.fog = new THREE.Fog(bgHex, 10, 20);
 
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envScene = new RoomEnvironment();
       envRT = pmrem.fromScene(envScene, 0.04);
       scene.environment = envRT.texture;
-      scene.environmentIntensity = 0.88;
+      scene.environmentIntensity = isIncognito ? 0.65 : 0.78;
       envScene.dispose();
       pmrem.dispose();
 
@@ -195,12 +224,12 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       };
       controls.addEventListener('start', onControlsStart);
 
-      // Balanced studio 3-point lighting + soft fill for sharp PBR rendering on mobile & desktop
-      const ambientLight = new THREE.AmbientLight(0xffffff, 0.48);
+      // Balanced daylight / studio lighting with front-left fill so un-normaled GLBs render colorful & sharp
+      const ambientLight = new THREE.AmbientLight(0xffffff, isIncognito ? 0.42 : 0.58);
       scene.add(ambientLight);
 
-      const keyLight = new THREE.DirectionalLight(0xfffaf0, 1.55);
-      keyLight.position.set(3.4, 5.6, 4.0);
+      const keyLight = new THREE.DirectionalLight(0xfff6e5, isIncognito ? 1.75 : 2.25);
+      keyLight.position.set(3.6, 5.8, 4.2);
       if (!isSoftwareGl) {
         const shadowSize = isCompactMobile ? 512 : 1024;
         keyLight.castShadow = true;
@@ -216,19 +245,27 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       }
       scene.add(keyLight);
 
-      const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0xfef3c7, 0.9);
+      const hemiLight = new THREE.HemisphereLight(
+        isIncognito ? 0x60a5fa : 0xe0f2fe,
+        isIncognito ? 0x1e293b : 0xf3e5d0,
+        isIncognito ? 0.85 : 1.25
+      );
       scene.add(hemiLight);
 
-      const rimLight = new THREE.DirectionalLight(0xbae6fd, 0.82);
-      rimLight.position.set(-3.2, 2.5, -3.4);
+      const fillLight = new THREE.DirectionalLight(0xf0f9ff, isIncognito ? 0.6 : 0.85);
+      fillLight.position.set(-3.8, 2.2, 3.2);
+      scene.add(fillLight);
+
+      const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.85);
+      rimLight.position.set(-2.8, 3.0, -3.8);
       scene.add(rimLight);
 
       // Display plinth + landmark accent ring
       const plinthGeo = new THREE.CylinderGeometry(1.18, 1.26, 0.14, 48);
       const plinthMat = new THREE.MeshStandardMaterial({
-        color: isIncognito ? 0x1e293b : 0xf1f5f9,
-        roughness: 0.65,
-        metalness: 0.08,
+        color: isIncognito ? 0x1e293b : 0xf8fafc,
+        roughness: 0.55,
+        metalness: 0.04,
       });
       const plinth = new THREE.Mesh(plinthGeo, plinthMat);
       plinth.position.y = -0.07;
@@ -297,13 +334,27 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
 
               modelRoot.traverse((obj) => {
                 if (obj instanceof THREE.Mesh) {
+                  // GLBs omit vertex normals; compute smooth normals so lighting & colors shade cleanly
+                  if (!obj.geometry.getAttribute('normal')) {
+                    obj.geometry.computeVertexNormals();
+                  }
                   obj.castShadow = !isSoftwareGl;
                   obj.receiveShadow = !isSoftwareGl;
                   const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
                   mats.forEach((m) => {
                     if (!m) return;
                     const std = m as THREE.MeshStandardMaterial;
-                    if (std.map) std.map.anisotropy = maxAniso;
+                    // glTF defaults omitted metallicFactor to 1.0 (zero diffuse color); override to realistic PBR
+                    std.metalness = tuning.metalness ?? 0.12;
+                    std.roughness = tuning.roughness ?? 0.52;
+                    std.envMapIntensity = tuning.envMapIntensity ?? 0.75;
+                    std.flatShading = false;
+                    if (std.map) {
+                      std.map.colorSpace = THREE.SRGBColorSpace;
+                      std.map.anisotropy = maxAniso;
+                      std.map.needsUpdate = true;
+                    }
+                    std.needsUpdate = true;
                   });
                 }
               });
@@ -325,7 +376,7 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
               );
 
               const scaledH = size.y * uniformScale;
-              const idealTargetY = Math.max(0.45, Math.min(0.82, scaledH * 0.48));
+              const idealTargetY = Math.max(0.26, Math.min(0.82, scaledH * 0.5));
               defaultTargetRef.current.set(0, idealTargetY, 0);
               activeControls.target.copy(defaultTargetRef.current);
               activeControls.update();
@@ -469,6 +520,7 @@ export const DaNangLandmark3DViewer: React.FC<DaNangLandmark3DViewerProps> = ({
       }
       controls?.dispose();
       if (scene) disposeLoadedScene(scene);
+      skyTex?.dispose();
       shadowTex?.dispose();
       envRT?.dispose();
       renderer?.dispose();

@@ -33,6 +33,7 @@ export interface DropOutcome {
   pointsEarned: number;
   isPerfect: boolean;
   wasAutoCorrected: boolean;
+  wasAutoRescued?: boolean;
   comboStreak: number;
   blockWidthRatio: number;
   reachedLandmark: DaNangLandmark | null;
@@ -48,15 +49,17 @@ interface TowerCanvasProps {
   isIncognito: boolean;
   isPaused: boolean;
   didYouMeanArmed: boolean;
+  didYouMeanCharges: number;
   onConsumeDidYouMean: () => void;
   onDropOutcome: (outcome: DropOutcome) => void;
+  onExpandApplied?: (newWidthRatio: number) => void;
   onEventStateChange?: (state: ActiveEventState) => void;
   onSelectLandmark: (landmark: DaNangLandmark) => void;
   onSelectMascot: () => void;
   onStartGame: () => void;
   dropSignal: number;
   resetSignal: number;
-  rescueSignal?: number;
+  expandSignal?: number;
 }
 
 const INITIAL_SIZE = 164;
@@ -88,15 +91,17 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
   isIncognito,
   isPaused,
   didYouMeanArmed,
+  didYouMeanCharges,
   onConsumeDidYouMean,
   onDropOutcome,
+  onExpandApplied,
   onEventStateChange,
   onSelectLandmark,
   onSelectMascot,
   onStartGame,
   dropSignal,
   resetSignal,
-  rescueSignal = 0,
+  expandSignal = 0,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -136,6 +141,8 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
   const incognitoRef = useRef(isIncognito);
   const pausedRef = useRef(isPaused);
   const didYouMeanRef = useRef(didYouMeanArmed);
+  const didYouMeanChargesRef = useRef(didYouMeanCharges);
+  const onExpandAppliedRef = useRef(onExpandApplied);
   const onEventStateChangeRef = useRef(onEventStateChange);
 
   gameStateRef.current = gameState;
@@ -144,6 +151,8 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
   incognitoRef.current = isIncognito;
   pausedRef.current = isPaused;
   didYouMeanRef.current = didYouMeanArmed;
+  didYouMeanChargesRef.current = didYouMeanCharges;
+  onExpandAppliedRef.current = onExpandApplied;
   onEventStateChangeRef.current = onEventStateChange;
 
   const initTower = useCallback(() => {
@@ -234,7 +243,8 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
 
     const tolerance = incognitoRef.current ? BASE_TOLERANCE * 1.55 : BASE_TOLERANCE;
     const isNaturalPerfect = Math.abs(delta) <= tolerance;
-    const canAutoCorrect = !isNaturalPerfect && didYouMeanRef.current;
+    const isAutoRescue = overlap <= 0 && !didYouMeanRef.current && didYouMeanChargesRef.current > 0;
+    const canAutoCorrect = (!isNaturalPerfect && didYouMeanRef.current) || isAutoRescue;
 
     if (overlap <= 0 && !canAutoCorrect) {
       fallingRef.current.push({
@@ -295,6 +305,9 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       newZ = prev.z;
 
       if (canAutoCorrect) {
+        // Guard against rapid double-tap consuming 1 charge twice before React re-renders
+        didYouMeanRef.current = false;
+        didYouMeanChargesRef.current = Math.max(0, didYouMeanChargesRef.current - 1);
         wasAutoCorrected = true;
         onConsumeDidYouMean();
         newWidth = Math.min(INITIAL_SIZE, prev.width + 14);
@@ -470,7 +483,9 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
         x: isoX,
         y: isoY,
         text: isPerfect
-          ? `+${totalPoints} PERFECT${comboRef.current > 1 ? ` ${comboRef.current}x` : '!'}${didExpandSize ? ' · +SIZE' : ''}`
+          ? isAutoRescue
+            ? `+${totalPoints} ${langRef.current === 'vi' ? 'AUTO CỨU!' : 'AUTO SAVE!'}${didExpandSize ? ' · +SIZE' : ''}`
+            : `+${totalPoints} PERFECT${comboRef.current > 1 ? ` ${comboRef.current}x` : '!'}${didExpandSize ? ' · +SIZE' : ''}`
           : `+${totalPoints}`,
         subtext: eventTags.length > 0 ? eventTags.join(' · ') : undefined,
         color: isPerfect
@@ -565,6 +580,7 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
       pointsEarned: totalPoints,
       isPerfect,
       wasAutoCorrected,
+      wasAutoRescued: isAutoRescue,
       comboStreak: comboRef.current,
       blockWidthRatio: (newWidth * newDepth) / (INITIAL_SIZE * INITIAL_SIZE),
       reachedLandmark,
@@ -582,142 +598,55 @@ export const TowerCanvas: React.FC<TowerCanvasProps> = ({
     }
   }, [dropSignal, performDrop]);
 
-  const lastRescueRef = useRef<number>(0);
+  const lastExpandRef = useRef<number>(0);
   useEffect(() => {
-    if (rescueSignal <= 0 || rescueSignal === lastRescueRef.current) return;
-    lastRescueRef.current = rescueSignal;
+    if (expandSignal <= 0 || expandSignal === lastExpandRef.current) return;
+    lastExpandRef.current = expandSignal;
+    if (gameStateRef.current !== 'PLAYING') return;
 
     const stack = stackRef.current;
     if (stack.length === 0) return;
-
-    const prev = stack[stack.length - 1];
-    const nextIndex = prev.index + 1;
-    const color = getBlockColor(nextIndex);
-    const newWidth = Math.min(INITIAL_SIZE, prev.width + 14);
-    const newDepth = Math.min(INITIAL_SIZE, prev.depth + 14);
-    const didExpandSize = newWidth > prev.width || newDepth > prev.depth;
-
-    fallingRef.current = [];
-    comboRef.current = Math.max(1, comboRef.current + 1);
-    const basePoints = comboRef.current >= 5 ? 6 : comboRef.current >= 3 ? 5 : comboRef.current === 2 ? 4 : 3;
-    const totalPoints = basePoints * (incognitoRef.current ? 2 : 1);
-
-    const rescuedBlock: TowerBlock = {
-      index: nextIndex,
-      x: prev.x,
-      z: prev.z,
-      width: newWidth,
-      depth: newDepth,
-      hue: color.hue,
-      saturation: color.saturation,
-      lightness: color.lightness,
-      isPerfect: true,
-      wasAutoCorrected: true,
-    };
-
-    stack.push(rescuedBlock);
-    targetCameraYRef.current = Math.max(0, (nextIndex - 3) * BLOCK_HEIGHT);
+    const top = stack[stack.length - 1];
+    top.width = Math.min(INITIAL_SIZE, top.width + 28);
+    top.depth = Math.min(INITIAL_SIZE, top.depth + 28);
+    if (movingRef.current) {
+      movingRef.current.width = top.width;
+      movingRef.current.depth = top.depth;
+    }
 
     ripplesRef.current.push({
-      x: rescuedBlock.x,
-      z: rescuedBlock.z,
-      yIndex: nextIndex,
-      width: newWidth,
-      depth: newDepth,
+      x: top.x,
+      z: top.z,
+      yIndex: top.index + 1,
+      width: top.width,
+      depth: top.depth,
       progress: 0,
-      color: '#2563EB',
+      color: '#34A853',
     });
-
-    const reachedLandmark =
-      gameModeRef.current === 'DANANG'
-        ? (DANANG_LANDMARKS.find((lm) => lm.floor === nextIndex) ?? null)
-        : null;
-    const isTenFloorMilestone = nextIndex > 0 && nextIndex % 10 === 0 && !reachedLandmark;
-    const isMilestone = Boolean(reachedLandmark || isTenFloorMilestone);
 
     if (canvasRef.current) {
       const rect = canvasRef.current.getBoundingClientRect();
       const isoScale = Math.min(1, Math.max(0.56, Math.min((rect.width - 28) / 480, (rect.height - 32) / 570)));
       const originX = rect.width * 0.5;
       const originY = rect.height < 560 ? rect.height * 0.70 : rect.height * 0.72;
-      const isoX = originX + (rescuedBlock.x - rescuedBlock.z) * 0.9 * isoScale;
+      const isoX = originX + (top.x - top.z) * 0.9 * isoScale;
       const isoY =
         originY +
-        (rescuedBlock.x + rescuedBlock.z) * 0.45 * isoScale -
-        (nextIndex + 4.3) * BLOCK_HEIGHT * isoScale +
+        (top.x + top.z) * 0.45 * isoScale -
+        (top.index + 4.3) * BLOCK_HEIGHT * isoScale +
         cameraYRef.current * isoScale;
-
       popupsRef.current.push({
         x: isoX,
         y: isoY,
-        text: `+${totalPoints} AUTO-CORRECT!${didExpandSize ? ' · +SIZE' : ''}`,
-        color: '#2563EB',
+        text: '+SIZE!',
+        color: '#34A853',
         life: 0,
-        maxLife: 0.95,
+        maxLife: 0.9,
       });
-
-      const mX = originX + (rescuedBlock.x - rescuedBlock.z) * 0.9 * isoScale;
-      const mY =
-        originY +
-        ((rescuedBlock.x + rescuedBlock.z) * 0.45 - (nextIndex + 1) * BLOCK_HEIGHT + cameraYRef.current) * isoScale;
-      for (let i = 0; i < 8; i++) {
-        const side = i % 2 === 0 ? -1 : 1;
-        const spread = 0.25 + (i / 8) * 0.95;
-        const spd = 48 + Math.random() * 52;
-        particlesRef.current.push({
-          x: mX + side * 14,
-          y: mY - 10,
-          vx: side * Math.cos(spread) * spd,
-          vy: -Math.sin(spread) * spd - 18,
-          size: 1.9 + Math.random() * 1.1,
-          color: GOOGLE_COLORS[i % GOOGLE_COLORS.length],
-          alpha: 1,
-          life: 0,
-          maxLife: 0.46 + Math.random() * 0.14,
-        });
-      }
     }
 
-    mascotJumpRef.current = {
-      active: true,
-      life: 0,
-      duration: 0.36,
-      peak: 26,
-      isPerfect: true,
-      isMilestone,
-    };
-
-    if (isMilestone) {
-      milestoneBurstRef.current = {
-        active: true,
-        life: 0,
-        duration: 0.75,
-        landmarkId: reachedLandmark ? reachedLandmark.id : null,
-      };
-    }
-
-    eventStateRef.current = {
-      ...eventStateRef.current,
-      stormPhase: 'idle',
-      stormWarningRemaining: 0,
-      stormBlocksLeft: 0,
-    };
-
-    spawnNextMovingBlock(rescuedBlock);
-
-    onDropOutcome({
-      floor: nextIndex,
-      pointsEarned: totalPoints,
-      isPerfect: true,
-      wasAutoCorrected: true,
-      comboStreak: comboRef.current,
-      blockWidthRatio: (newWidth * newDepth) / (INITIAL_SIZE * INITIAL_SIZE),
-      reachedLandmark,
-      eventState: eventStateRef.current,
-      eventSummary: null,
-      gameOver: false,
-    });
-  }, [rescueSignal, onDropOutcome, spawnNextMovingBlock]);
+    onExpandAppliedRef.current?.((top.width * top.depth) / (INITIAL_SIZE * INITIAL_SIZE));
+  }, [expandSignal]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     // During active gameplay, every tap on the canvas strictly drops the block

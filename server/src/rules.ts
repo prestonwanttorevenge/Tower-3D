@@ -38,6 +38,10 @@ export interface DeviceRecord {
   bestFloor: number;
   bestAltitudeMeters: number;
   bestLandmarkId: string | null;
+  leaderboardScore?: number;
+  leaderboardFloor?: number;
+  leaderboardAltitudeMeters?: number;
+  leaderboardLandmarkId?: string | null;
   claimed: boolean;
   claimedAt: number | null;
   duplicateFp: boolean;
@@ -45,6 +49,24 @@ export interface DeviceRecord {
   flagReason: string | null;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  deviceId: string;
+  nickname: string;
+  score: number;
+  floor: number;
+  altitudeMeters: number;
+  landmarkId: string | null;
+  claimed: boolean;
+  updatedAt: number;
+}
+
+export interface LeaderboardResponse {
+  entries: LeaderboardEntry[];
+  myEntry: LeaderboardEntry | null;
+  totalPlayers: number;
 }
 
 export interface RunRecord {
@@ -106,6 +128,56 @@ export function toPublicConfig(config: EventConfig): PublicEventConfig {
     maxAttempts: config.maxAttempts,
     prizeMinScore: config.prizeMinScore,
     requiresAccessCode: Boolean(config.freePlayCode.trim()),
+  };
+}
+
+export function getDeviceRankScore(d: DeviceRecord): number {
+  return Math.max(d.bestScore, d.leaderboardScore ?? 0);
+}
+
+export function getDeviceRankFloor(d: DeviceRecord): number {
+  return (d.leaderboardScore ?? 0) > d.bestScore
+    ? (d.leaderboardFloor ?? d.bestFloor)
+    : Math.max(d.bestFloor, d.leaderboardFloor ?? 0);
+}
+
+export function getDeviceRankAltitude(d: DeviceRecord): number {
+  return (d.leaderboardScore ?? 0) > d.bestScore
+    ? (d.leaderboardAltitudeMeters ?? d.bestAltitudeMeters)
+    : Math.max(d.bestAltitudeMeters, d.leaderboardAltitudeMeters ?? 0);
+}
+
+export function getDeviceRankLandmarkId(d: DeviceRecord): string | null {
+  return (d.leaderboardScore ?? 0) > d.bestScore
+    ? (d.leaderboardLandmarkId ?? d.bestLandmarkId)
+    : d.bestLandmarkId;
+}
+
+export function buildLeaderboard(
+  devices: DeviceRecord[],
+  myDeviceId?: string,
+  limit = 50
+): LeaderboardResponse {
+  const ranked = devices
+    .filter((d) => !d.flagged && getDeviceRankScore(d) > 0)
+    .map((d) => ({
+      deviceId: d.deviceId,
+      nickname: d.nickname,
+      score: getDeviceRankScore(d),
+      floor: getDeviceRankFloor(d),
+      altitudeMeters: getDeviceRankAltitude(d),
+      landmarkId: getDeviceRankLandmarkId(d),
+      claimed: d.claimed,
+      updatedAt: d.updatedAt,
+    }))
+    .sort((a, b) => b.score - a.score || b.floor - a.floor || a.updatedAt - b.updatedAt)
+    .map((entry, idx): LeaderboardEntry => ({ rank: idx + 1, ...entry }));
+
+  const myEntry = myDeviceId ? (ranked.find((e) => e.deviceId === myDeviceId) ?? null) : null;
+  return {
+    entries: ranked.slice(0, limit),
+    myEntry,
+    totalPlayers: ranked.length,
   };
 }
 

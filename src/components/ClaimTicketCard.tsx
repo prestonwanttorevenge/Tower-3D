@@ -86,7 +86,13 @@ export const ClaimTicketCard: React.FC<ClaimTicketCardProps> = ({
 
         <div className="text-right shrink-0">
           <p className="font-mono-tabular text-[10px] uppercase opacity-65">
-            {language === 'vi' ? 'Cao nhất' : 'Best'}
+            {device.attemptsUsed >= totalAllowed && !device.claimed
+              ? language === 'vi'
+                ? 'Điểm quà (3 lượt đầu)'
+                : 'Prize Best (3 runs)'
+              : language === 'vi'
+                ? 'Cao nhất'
+                : 'Best'}
           </p>
           <p className="font-display text-2xl font-bold leading-none tabular-nums">
             {device.bestScore}
