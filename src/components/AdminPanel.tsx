@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { AdminOverviewResponse, DeviceRecord, EventMode } from '../services/boothRules';
 import { DEMO_ADMIN_PIN, boothApi, isLocalDemoMode } from '../services/boothApi';
+import { OrganizerLogos } from './OrganizerLogos';
 
 interface AdminPanelProps {
   onBackToGame: () => void;
@@ -235,6 +236,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
     return (
       <div className="min-h-[100dvh] bg-[#CFE6FF] px-4 py-10 flex items-center justify-center text-[#202124]">
         <div className="devfest-card w-full max-w-sm rounded-3xl p-6">
+          <OrganizerLogos size="sm" align="start" className="mb-3" />
           <span className="devfest-btn-yellow inline-flex rounded-full px-3 py-1 font-mono-tabular text-[10px] font-bold uppercase tracking-wider">
             BTC Console · DevFest 2026
           </span>

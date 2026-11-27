@@ -2,6 +2,7 @@ import React from 'react';
 import { X } from 'lucide-react';
 import { Language } from '../types/game';
 import { DragonMascot3DViewer } from './DragonMascot3DViewer';
+import { OrganizerLogos } from './OrganizerLogos';
 
 interface MascotDetailModalProps {
   isOpen: boolean;
@@ -36,7 +37,7 @@ export const MascotDetailModal: React.FC<MascotDetailModalProps> = ({
 
         <div className="flex items-start justify-between gap-3">
           <span className="devfest-btn-yellow inline-flex rounded-full px-3 py-1 font-mono-tabular text-[10px] font-bold uppercase tracking-[0.08em]">
-            DEVFEST GDG CLOUD DA NANG × GDGoC DUT 2026
+            {'{ DevFest } · Agentic Era · 2026'}
           </span>
 
           <button
@@ -61,13 +62,7 @@ export const MascotDetailModal: React.FC<MascotDetailModalProps> = ({
           <h3 id="mascot-detail-title" className="font-display text-xl font-bold tracking-tight">
             {language === 'vi' ? 'Rồng Vàng 3D · GDGoC DUT' : '3D Golden Dragon · GDGoC DUT'}
           </h3>
-          <p
-            className={`mt-1 text-xs font-semibold ${
-              isIncognito ? 'text-[#9AA0A6]' : 'text-[#5F6368]'
-            }`}
-          >
-            GDG Cloud Da Nang × Google Developer Group on Campus · DUT
-          </p>
+          <OrganizerLogos size="sm" align="start" isIncognito={isIncognito} className="mt-2" />
           <p
             className={`mt-3 text-sm leading-relaxed ${
               isIncognito ? 'text-[#BDC1C6]' : 'text-[#3C4043]'

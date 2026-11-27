@@ -47,6 +47,7 @@ import { MascotDetailModal } from './components/MascotDetailModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { ClaimTicketCard } from './components/ClaimTicketCard';
 import { AdminPanel } from './components/AdminPanel';
+import { OrganizerLogos } from './components/OrganizerLogos';
 import {
   DaNangLandmarkModel,
   GdgocMascotSticker,
@@ -779,7 +780,8 @@ export default function App() {
                 gameState === 'PLAYING' ? 'hidden sm:inline' : ''
               }`}
             >
-              StackLab<span className="hidden sm:inline text-[#4285F4]"> Đà Nẵng</span>
+              <span className="hidden min-[430px]:inline">DevFest - </span>
+              <span className={isIncognito ? 'text-[#8AB4F8]' : 'text-[#4285F4]'}>Tower 3D</span>
             </span>
           </div>
 
@@ -1052,32 +1054,36 @@ export default function App() {
       {/* Bold DevFest 2026 Title Screen with Kahoot-Style Entry */}
       {gameState === 'TITLE_MENU' && (
         <div className="pointer-events-none absolute inset-x-0 top-14 sm:top-16 z-10 flex flex-col items-center px-4 text-center animate-fade-up">
+          <OrganizerLogos
+            size="md"
+            isIncognito={isIncognito}
+            onClick={handleOpenMascotPopup}
+          />
+
           <button
             type="button"
             onClick={handleOpenMascotPopup}
-            className="devfest-btn-yellow pointer-events-auto inline-flex items-center gap-2 rounded-full pl-1.5 pr-3.5 py-1 max-w-full cursor-pointer"
+            className="devfest-btn-yellow pointer-events-auto mt-1.5 inline-flex items-center gap-2 rounded-full pl-1.5 pr-3.5 py-1 max-w-full cursor-pointer"
           >
-            <GdgocMascotSticker className="h-6 w-6 sm:h-7 sm:w-7 shrink-0" />
-            <span className="hidden sm:inline font-mono-tabular text-[10.5px] font-bold tracking-wide">
-              DEVFEST GDG CLOUD DA NANG × GDGoC DUT 2026
-            </span>
-            <span className="sm:hidden font-mono-tabular text-[10px] font-bold tracking-wide truncate">
-              GDG CLOUD ĐN × GDGoC DUT 2026
+            <GdgocMascotSticker className="h-5 w-5 sm:h-6 sm:w-6 shrink-0" />
+            <span className="font-mono-tabular text-[10px] sm:text-[10.5px] font-bold tracking-wide truncate">
+              <span className="font-extrabold text-[#B06000]">{'{'}</span> DevFest{' '}
+              <span className="font-extrabold text-[#EA4335]">{'}'}</span> · Agentic Era · 2026
             </span>
           </button>
 
           <h1
-            className={`mt-3 font-display text-3xl min-[400px]:text-4xl sm:text-6xl font-bold tracking-tight leading-[1.02] ${
+            className={`mt-2 font-display text-3xl min-[400px]:text-4xl sm:text-6xl font-bold tracking-tight leading-[1.02] ${
               isIncognito ? 'devfest-title-shadow-dark text-white' : 'devfest-title-shadow text-[#202124]'
             }`}
           >
-            STACKLAB{' '}
-            <span className={isIncognito ? 'text-[#8AB4F8]' : 'text-[#4285F4]'}>ĐÀ NẴNG</span>
+            DevFest -{' '}
+            <span className={isIncognito ? 'text-[#8AB4F8]' : 'text-[#4285F4]'}>Tower 3D</span>
           </h1>
 
           {/* Event Session Status Badge */}
           <div
-            className={`mt-2 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 font-mono-tabular text-[10.5px] font-bold ${
+            className={`mt-1.5 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 font-mono-tabular text-[10.5px] font-bold ${
               effectiveMode === 'BOOTH'
                 ? 'bg-[#202124] text-[#FBBC04]'
                 : 'bg-[#34A853] text-white'
@@ -1102,7 +1108,7 @@ export default function App() {
             </span>
           </div>
 
-          <div className="pointer-events-auto mt-3 w-full max-w-[330px] flex flex-col items-center gap-2.5">
+          <div className="pointer-events-auto mt-2.5 w-full max-w-[330px] flex flex-col items-center gap-2.5">
             {/* Show live claim ticket while waiting for BTC gift verification */}
             {isWaitingForClaim && deviceRecord && (
               <div className={`w-full rounded-3xl p-3.5 ${cardClass}`}>
@@ -1244,7 +1250,7 @@ export default function App() {
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#202124]/45 px-4 backdrop-blur-xs animate-fade-up">
           <div className={`w-full max-w-xs rounded-3xl p-5 text-center ${cardClass}`}>
             <p className="font-mono-tabular text-[10px] font-bold uppercase tracking-[0.14em] text-[#4285F4]">
-              StackLab Đà Nẵng
+              DevFest - Tower 3D
             </p>
             <h2 className="mt-1 font-display text-xl font-bold">
               {language === 'vi' ? 'Đang tạm dừng' : 'Paused'}
@@ -1278,6 +1284,7 @@ export default function App() {
       {gameState === 'GAME_OVER' && (
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-start pt-14 sm:pt-20 px-4 pb-8 text-center overflow-y-auto animate-fade-up">
           <div className={`pointer-events-auto max-w-sm w-full rounded-3xl p-5 sm:p-6 ${cardClass}`}>
+            <OrganizerLogos size="sm" isIncognito={isIncognito} className="mb-2.5" />
             <p
               className={`font-mono-tabular text-[10.5px] font-bold uppercase tracking-[0.14em] ${
                 isIncognito ? 'text-[#9AA0A6]' : 'text-[#5F6368]'
@@ -1577,14 +1584,15 @@ export default function App() {
             onClick={(e) => e.stopPropagation()}
             className={`w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl p-6 ${cardClass}`}
           >
-            <div className="flex items-center justify-between">
-              <div>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
                 <p className="font-mono-tabular text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#4285F4]">
-                  DevFest GDG Cloud Da Nang × GDGoC DUT 2026
+                  {'{ DevFest } · Agentic Era · 2026'}
                 </p>
                 <h2 id="guide-modal-title" className="mt-0.5 font-display text-lg font-bold tracking-tight">
                   {language === 'vi' ? 'Luật chơi & Sự kiện' : 'Scoring & Events'}
                 </h2>
+                <OrganizerLogos size="sm" align="start" isIncognito={isIncognito} className="mt-2" />
               </div>
               <button
                 type="button"
