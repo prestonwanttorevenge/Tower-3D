@@ -47,6 +47,7 @@ import { MascotDetailModal } from './components/MascotDetailModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { ClaimTicketCard } from './components/ClaimTicketCard';
 import { AdminPanel } from './components/AdminPanel';
+import { LeaderboardDisplayPage } from './components/LeaderboardDisplayPage';
 import { OrganizerLogos } from './components/OrganizerLogos';
 import {
   DaNangLandmarkModel,
@@ -59,13 +60,20 @@ const STORAGE_UNLOCKED_LANDMARKS = 'stacklab_danang_unlocked_v1';
 const STORAGE_NICKNAME = 'stacklab_nickname_v1';
 const DEVFEST_GOOGLE_COLORS = ['#4285F4', '#EA4335', '#FBBC04', '#34A853'];
 
-function checkIsAdminRoute(): boolean {
-  if (typeof window === 'undefined') return false;
-  return window.location.pathname === '/admin' || window.location.hash === '#admin';
+type AppRoute = 'GAME' | 'ADMIN' | 'LEADERBOARD';
+
+function getAppRoute(): AppRoute {
+  if (typeof window === 'undefined') return 'GAME';
+  const path = window.location.pathname.replace(/\/+$/, '');
+  const hash = window.location.hash.toLowerCase();
+  if (path === '/admin' || hash === '#admin') return 'ADMIN';
+  if (path === '/leaderboard' || hash === '#leaderboard') return 'LEADERBOARD';
+  return 'GAME';
 }
 
 export default function App() {
-  const [isAdminRoute, setIsAdminRoute] = useState<boolean>(checkIsAdminRoute);
+  const [appRoute, setAppRoute] = useState<AppRoute>(getAppRoute);
+  const isSubRoute = appRoute !== 'GAME';
   const [language, setLanguage] = useState<Language>('vi');
   const [gameState, setGameState] = useState<GameState>('TITLE_MENU');
   const [gameMode, setGameMode] = useState<GameMode>('DANANG');
@@ -178,9 +186,9 @@ export default function App() {
     inspectedLandmark || atlasOpen || guideOpen || mascotOpen || leaderboardOpen || isManualPaused
   );
 
-  // Listen to /admin or #admin route changes
+  // Listen to /admin, #admin, /leaderboard, or #leaderboard route changes
   useEffect(() => {
-    const syncRoute = () => setIsAdminRoute(checkIsAdminRoute());
+    const syncRoute = () => setAppRoute(getAppRoute());
     window.addEventListener('hashchange', syncRoute);
     window.addEventListener('popstate', syncRoute);
     return () => {
@@ -220,7 +228,7 @@ export default function App() {
 
   // Live-sync config/device when Admin toggles BOOTH <-> FREE_PLAY or marks prize claimed
   useEffect(() => {
-    if (!deviceId || isAdminRoute || gameState === 'PLAYING') return;
+    if (!deviceId || isSubRoute || gameState === 'PLAYING') return;
     const sync = () => void refreshBoothSession(deviceId, fpHash);
     window.addEventListener('focus', sync);
     window.addEventListener('storage', sync);
@@ -235,7 +243,7 @@ export default function App() {
       window.removeEventListener('storage', sync);
       if (pollTimer !== null) window.clearInterval(pollTimer);
     };
-  }, [deviceId, deviceRecord, eventConfig, fpHash, gameState, isAdminRoute, refreshBoothSession]);
+  }, [deviceId, deviceRecord, eventConfig, fpHash, gameState, isSubRoute, refreshBoothSession]);
 
   useEffect(() => {
     soundFx.setIncognitoFilter(isIncognito);
@@ -641,7 +649,7 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (isAdminRoute) return;
+    if (isSubRoute) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
@@ -691,7 +699,7 @@ export default function App() {
     gameState,
     guideOpen,
     inspectedLandmark,
-    isAdminRoute,
+    isSubRoute,
     isManualPaused,
     leaderboardOpen,
     mascotOpen,
@@ -718,15 +726,26 @@ export default function App() {
     return { currentLandmark: current, nextLandmark: next, altitudeProgress: pct };
   }, [floor]);
 
-  if (isAdminRoute) {
+  if (appRoute === 'ADMIN') {
     return (
       <AdminPanel
         onBackToGame={() => {
-          const nextPath = window.location.pathname.endsWith('/admin')
-            ? window.location.pathname.slice(0, -5) || '/'
-            : window.location.pathname;
+          const nextPath = window.location.pathname.replace(/\/admin\/?$/, '') || '/';
           window.history.pushState(null, '', nextPath);
-          setIsAdminRoute(false);
+          setAppRoute('GAME');
+          if (deviceId) void refreshBoothSession(deviceId, fpHash);
+        }}
+      />
+    );
+  }
+
+  if (appRoute === 'LEADERBOARD') {
+    return (
+      <LeaderboardDisplayPage
+        onBackToGame={() => {
+          const nextPath = window.location.pathname.replace(/\/leaderboard\/?$/, '') || '/';
+          window.history.pushState(null, '', nextPath);
+          setAppRoute('GAME');
           if (deviceId) void refreshBoothSession(deviceId, fpHash);
         }}
       />
