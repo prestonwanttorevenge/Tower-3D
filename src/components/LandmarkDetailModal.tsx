@@ -49,13 +49,10 @@ export const LandmarkDetailModal: React.FC<LandmarkDetailModalProps> = ({
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-current opacity-25 sm:hidden" />
 
         <div className="flex items-start justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono-tabular text-xs font-bold min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono-tabular text-xs font-bold min-w-0">
             <MapPin className="h-4 w-4 shrink-0" style={{ color: landmark.accentHex }} />
             <span style={{ color: landmark.accentHex }}>
               F{landmark.floor} · {formatAltitude(landmark.altitudeMeters, language, true)}
-            </span>
-            <span aria-hidden="true" className="opacity-35">
-              ·
             </span>
             {isUnlocked ? (
               <span className="inline-flex items-center gap-1 font-sans text-[11px] font-bold text-[#34A853]">
@@ -184,7 +181,7 @@ export const LandmarkDetailModal: React.FC<LandmarkDetailModalProps> = ({
                 isIncognito ? 'devfest-pill-dark' : 'devfest-pill'
               }`}
             >
-              {language === 'vi' ? '7 địa danh' : 'All 7 landmarks'}
+              {language === 'vi' ? '7 Địa danh' : 'All 7 landmarks'}
             </button>
           )}
           <button

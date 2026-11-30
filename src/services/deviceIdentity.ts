@@ -3,6 +3,11 @@ const COOKIE_KEY = 'stacklab_did';
 const IDB_NAME = 'stacklab_device_db';
 const IDB_STORE = 'identity';
 
+let cachedDeviceId: string | null = null;
+let pendingDeviceId: Promise<string> | null = null;
+let cachedFpHash: string | null = null;
+let pendingFpHash: Promise<string> | null = null;
+
 function generateUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -80,27 +85,37 @@ function writeIdbDeviceId(id: string): void {
 }
 
 export async function getOrCreateDeviceId(): Promise<string> {
-  let lsId: string | null = null;
-  try {
-    lsId = localStorage.getItem(DEVICE_ID_KEY);
-  } catch {
-    lsId = null;
-  }
+  if (cachedDeviceId) return cachedDeviceId;
+  if (pendingDeviceId) return pendingDeviceId;
 
-  const cookieId = readCookie(COOKIE_KEY);
-  const idbId = await readIdbDeviceId();
+  pendingDeviceId = (async () => {
+    let lsId: string | null = null;
+    try {
+      lsId = localStorage.getItem(DEVICE_ID_KEY);
+    } catch {
+      lsId = null;
+    }
 
-  const resolved = lsId || idbId || cookieId || generateUuid();
+    const cookieId = readCookie(COOKIE_KEY);
+    const idbId = await readIdbDeviceId();
 
-  try {
-    if (lsId !== resolved) localStorage.setItem(DEVICE_ID_KEY, resolved);
-  } catch {
-    // ignore
-  }
-  if (cookieId !== resolved) writeCookie(COOKIE_KEY, resolved);
-  if (idbId !== resolved) writeIdbDeviceId(resolved);
+    const resolved = lsId || idbId || cookieId || generateUuid();
 
-  return resolved;
+    try {
+      if (lsId !== resolved) localStorage.setItem(DEVICE_ID_KEY, resolved);
+    } catch {
+      // ignore
+    }
+    if (cookieId !== resolved) writeCookie(COOKIE_KEY, resolved);
+    if (idbId !== resolved) writeIdbDeviceId(resolved);
+
+    cachedDeviceId = resolved;
+    return resolved;
+  })().finally(() => {
+    pendingDeviceId = null;
+  });
+
+  return pendingDeviceId;
 }
 
 function getWebGlRenderer(): string {
@@ -132,28 +147,42 @@ function fnv1aHex(input: string): string {
 }
 
 export async function getDeviceFingerprintHash(): Promise<string> {
-  const nav = typeof navigator !== 'undefined' ? navigator : null;
-  const scr = typeof screen !== 'undefined' ? screen : null;
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-  const raw = [
-    scr ? `${scr.width}x${scr.height}x${window.devicePixelRatio || 1}` : '0x0',
-    tz,
-    nav?.language || '',
-    nav?.platform || '',
-    String(nav?.hardwareConcurrency || 0),
-    getWebGlRenderer(),
-  ].join('|');
+  if (cachedFpHash) return cachedFpHash;
+  if (pendingFpHash) return pendingFpHash;
 
-  try {
-    if (typeof crypto !== 'undefined' && crypto.subtle) {
-      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
-      return Array.from(new Uint8Array(buf))
-        .slice(0, 8)
-        .map((b) => b.toString(16).padStart(2, '0'))
-        .join('');
+  pendingFpHash = (async () => {
+    const nav = typeof navigator !== 'undefined' ? navigator : null;
+    const scr = typeof screen !== 'undefined' ? screen : null;
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const raw = [
+      scr ? `${scr.width}x${scr.height}x${window.devicePixelRatio || 1}` : '0x0',
+      tz,
+      nav?.language || '',
+      nav?.platform || '',
+      String(nav?.hardwareConcurrency || 0),
+      getWebGlRenderer(),
+    ].join('|');
+
+    let resolved: string;
+    try {
+      if (typeof crypto !== 'undefined' && crypto.subtle) {
+        const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+        resolved = Array.from(new Uint8Array(buf))
+          .slice(0, 8)
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      } else {
+        resolved = fnv1aHex(raw);
+      }
+    } catch {
+      resolved = fnv1aHex(raw);
     }
-  } catch {
-    // fallback below
-  }
-  return fnv1aHex(raw);
+
+    cachedFpHash = resolved;
+    return resolved;
+  })().finally(() => {
+    pendingFpHash = null;
+  });
+
+  return pendingFpHash;
 }

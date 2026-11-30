@@ -46,7 +46,7 @@ export const LandmarkAtlasModal: React.FC<LandmarkAtlasModalProps> = ({
         >
           <div>
             <p className="font-mono-tabular text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#4285F4]">
-              {language === 'vi' ? 'Cao độ mực nước biển' : 'Sea-level elevation'} ·{' '}
+              {language === 'vi' ? 'Độ cao so với mực nước biển' : 'Sea-level elevation'} ·{' '}
               {unlockedIds.length}/{DANANG_LANDMARKS.length}
             </p>
             <h2 id="atlas-modal-title" className="mt-0.5 font-display text-lg font-bold tracking-tight">
@@ -94,13 +94,13 @@ export const LandmarkAtlasModal: React.FC<LandmarkAtlasModalProps> = ({
                 </div>
 
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start gap-1.5 min-w-0">
                       <MapPin
-                        className="h-3.5 w-3.5 shrink-0"
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0"
                         style={{ color: isUnlocked ? landmark.accentHex : '#9AA0A6' }}
                       />
-                      <h3 className="font-display text-sm font-bold tracking-tight truncate">
+                      <h3 className="font-display text-sm font-bold leading-snug tracking-tight">
                         {language === 'vi' ? landmark.nameVi : landmark.nameEn}
                       </h3>
                     </div>

@@ -30,7 +30,21 @@ export function drawDaNangLandmarkOnCanvas(
   ctx.save();
 
   const isCompact = canvasWidth < 520;
-  const overlayFade = isPlaying ? 1 : 0.72;
+  let overlayFade = isPlaying ? 1 : 0.72;
+  if (isPlaying) {
+    const canvasHeight = ctx.canvas.clientHeight || 800;
+    const topSafeY = isCompact ? 245 : 215;
+    const bottomSafeY = canvasHeight - (isCompact ? 110 : 104);
+    if (screenY < topSafeY) {
+      overlayFade *= Math.max(0, (screenY - (topSafeY - 35)) / 35);
+    } else if (screenY > bottomSafeY) {
+      overlayFade *= Math.max(0, (bottomSafeY + 30 - screenY) / 30);
+    }
+    if (overlayFade <= 0.02) {
+      ctx.restore();
+      return null;
+    }
+  }
   const lineAlpha =
     (isReached ? (isIncognito ? 0.34 : 0.38) : isIncognito ? 0.16 : 0.22) * overlayFade;
   ctx.strokeStyle = isReached ? landmark.accentHex : isIncognito ? '#9AA0A6' : '#64748B';
@@ -70,13 +84,14 @@ export function drawDaNangLandmarkOnCanvas(
   }
 
   const name = lang === 'vi' ? landmark.nameVi : landmark.nameEn;
+  const maxLabelWidth = Math.max(120, canvasWidth - (pinX + 10) - (isCompact ? 92 : 148));
   ctx.font = `${isReached ? '700' : '600'} ${isCompact ? '10.5px' : '12px'} "Space Grotesk", "Plus Jakarta Sans", sans-serif`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'bottom';
   ctx.lineJoin = 'round';
   ctx.lineWidth = 3;
   ctx.strokeStyle = isIncognito ? 'rgba(13, 19, 34, 0.92)' : 'rgba(255, 255, 255, 0.96)';
-  ctx.strokeText(name, pinX + 10, screenY - 3);
+  ctx.strokeText(name, pinX + 10, screenY - 3, maxLabelWidth);
   ctx.fillStyle = isReached
     ? isIncognito
       ? '#F8FAFC'
@@ -84,7 +99,7 @@ export function drawDaNangLandmarkOnCanvas(
     : isIncognito
       ? '#CBD5E1'
       : '#334155';
-  ctx.fillText(name, pinX + 10, screenY - 3);
+  ctx.fillText(name, pinX + 10, screenY - 3, maxLabelWidth);
 
   const elevationLabel = `F${landmark.floor} · ${formatAltitude(landmark.altitudeMeters, lang)} ASL`;
   ctx.font = `600 ${isCompact ? '9.5px' : '10.5px'} "JetBrains Mono", monospace`;

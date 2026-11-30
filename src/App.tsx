@@ -88,10 +88,12 @@ export default function App() {
   const [startError, setStartError] = useState<string>('');
   const [isStarting, setIsStarting] = useState<boolean>(false);
   const isStartingRef = useRef<boolean>(false);
+  const sessionEpochRef = useRef<number>(0);
   const nicknameInputRef = useRef<HTMLInputElement | null>(null);
 
   const runTrackerRef = useRef<{
     runId: string | null;
+    deviceId: string;
     startedAtMs: number;
     score: number;
     floor: number;
@@ -104,6 +106,7 @@ export default function App() {
     beatHits: number;
   }>({
     runId: null,
+    deviceId: '',
     startedAtMs: 0,
     score: 0,
     floor: 0,
@@ -188,8 +191,10 @@ export default function App() {
 
   const refreshBoothSession = useCallback(async (id: string, fp: string) => {
     if (!id) return;
+    const epoch = sessionEpochRef.current;
     try {
       const session = await boothApi.getSession(id, fp);
+      if (epoch !== sessionEpochRef.current) return;
       setEventConfig(session.config);
       setDeviceRecord(session.device);
       if (session.device?.nickname) {
@@ -303,11 +308,13 @@ export default function App() {
       }
 
       const res = await boothApi.startRun(activeId, activeFp, cleanName, accessCode);
+      sessionEpochRef.current += 1;
       setDeviceRecord(res.device);
       setActiveRunMode(res.mode);
 
       runTrackerRef.current = {
         runId: res.runId,
+        deviceId: activeId,
         startedAtMs: Date.now(),
         score: 0,
         floor: 0,
@@ -426,7 +433,8 @@ export default function App() {
         setGameState('GAME_OVER');
 
         const t = runTrackerRef.current;
-        if (t.runId && deviceId) {
+        const finishDeviceId = t.deviceId || deviceId;
+        if (t.runId && finishDeviceId) {
           const telemetry: RunTelemetry = {
             floor: t.floor,
             score: t.score,
@@ -440,8 +448,9 @@ export default function App() {
             beatHits: t.beatHits,
           };
           void boothApi
-            .finishRun(t.runId, deviceId, telemetry)
+            .finishRun(t.runId, finishDeviceId, telemetry)
             .then((res) => {
+              sessionEpochRef.current += 1;
               setDeviceRecord(res.device);
               setEventConfig(res.config);
             })
@@ -916,14 +925,14 @@ export default function App() {
                     className="h-2 w-2 rounded-full shrink-0"
                     style={{ backgroundColor: nextLandmark.accentHex }}
                   />
-                  <span className="truncate max-w-[130px] sm:max-w-[200px]">
+                  <span className="truncate max-w-[165px] sm:max-w-[240px]">
                     {language === 'vi' ? nextLandmark.nameVi : nextLandmark.nameEn}
                   </span>
                   <span className="opacity-70 shrink-0">
                     F{nextLandmark.floor}·{formatAltitude(nextLandmark.altitudeMeters, language)}
                   </span>
                   <span
-                    className={`h-1.5 w-10 sm:w-14 overflow-hidden rounded-full shrink-0 ${
+                    className={`h-1.5 w-8 sm:w-14 overflow-hidden rounded-full shrink-0 ${
                       isIncognito ? 'bg-[#1B2232]' : 'bg-[#DADCE0]'
                     }`}
                   >
@@ -1024,7 +1033,7 @@ export default function App() {
       {activeToast && gameState === 'PLAYING' && (
         <div
           aria-live="polite"
-          className={`pointer-events-none absolute bottom-[86px] left-1/2 -translate-x-1/2 lg:bottom-auto lg:left-auto lg:translate-x-0 lg:top-18 lg:right-6 z-20 w-[calc(100%-1.5rem)] max-w-[290px] rounded-2xl p-2.5 sm:p-3 text-left animate-fade-up ${cardClass}`}
+          className={`pointer-events-none absolute bottom-[106px] left-1/2 -translate-x-1/2 lg:bottom-auto lg:left-auto lg:translate-x-0 lg:top-18 lg:right-6 z-20 w-[calc(100%-1.5rem)] max-w-[290px] rounded-2xl p-2.5 sm:p-3 text-left animate-fade-up ${cardClass}`}
         >
           <div className="flex items-center gap-2.5">
             {activeToast.landmarkId ? (
@@ -1036,7 +1045,7 @@ export default function App() {
               />
             )}
             <div className="min-w-0">
-              <p className="font-display text-xs font-bold leading-snug truncate">
+              <p className="font-display text-xs font-bold leading-snug line-clamp-2">
                 {activeToast.title}
               </p>
               <p
@@ -1053,7 +1062,7 @@ export default function App() {
 
       {/* Bold DevFest 2026 Title Screen with Kahoot-Style Entry */}
       {gameState === 'TITLE_MENU' && (
-        <div className="pointer-events-none absolute inset-x-0 top-14 sm:top-16 z-10 flex flex-col items-center px-4 text-center animate-fade-up">
+        <div className="pointer-events-none absolute inset-x-0 top-14 sm:top-16 bottom-0 z-10 overflow-y-auto overscroll-contain flex flex-col items-center px-4 pb-6 text-center animate-fade-up">
           <OrganizerLogos
             size="md"
             isIncognito={isIncognito}
@@ -1283,8 +1292,8 @@ export default function App() {
       {/* Game Over Overlay */}
       {gameState === 'GAME_OVER' && (
         <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-start pt-14 sm:pt-20 px-4 pb-8 text-center overflow-y-auto animate-fade-up">
-          <div className={`pointer-events-auto max-w-sm w-full rounded-3xl p-5 sm:p-6 ${cardClass}`}>
-            <OrganizerLogos size="sm" isIncognito={isIncognito} className="mb-2.5" />
+          <div className={`pointer-events-auto max-w-sm w-full rounded-3xl px-5 pb-5 pt-3 sm:px-6 sm:pb-6 sm:pt-3.5 ${cardClass}`}>
+            <OrganizerLogos size="sm" isIncognito={isIncognito} className="mb-3" />
             <p
               className={`font-mono-tabular text-[10.5px] font-bold uppercase tracking-[0.14em] ${
                 isIncognito ? 'text-[#9AA0A6]' : 'text-[#5F6368]'
@@ -1334,12 +1343,12 @@ export default function App() {
               >
                 <DaNangLandmarkModel id={currentLandmark.id} className="h-10 w-13 shrink-0" />
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 font-display text-xs font-bold">
+                  <div className="flex items-start gap-1.5 font-display text-xs font-bold leading-snug">
                     <Award
-                      className="h-3.5 w-3.5 shrink-0"
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
                       style={{ color: currentLandmark.accentHex }}
                     />
-                    <span className="truncate">
+                    <span>
                       {language === 'vi' ? currentLandmark.nameVi : currentLandmark.nameEn}
                     </span>
                   </div>
@@ -1359,7 +1368,7 @@ export default function App() {
                 type="button"
                 disabled={isStarting}
                 onClick={() => void startNewGame()}
-                className="devfest-btn-blue min-h-[44px] flex-1 rounded-full px-4 py-2.5 text-sm font-bold cursor-pointer disabled:opacity-60"
+                className="devfest-btn-blue min-h-[44px] flex-1 whitespace-nowrap rounded-full px-3.5 py-2.5 text-[13px] sm:text-sm font-bold cursor-pointer disabled:opacity-60"
               >
                 {effectiveMode === 'BOOTH'
                   ? language === 'vi'
@@ -1372,20 +1381,10 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setLeaderboardOpen(true)}
-                className={`${pillClass} min-h-[44px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-2.5 text-sm font-bold cursor-pointer`}
-                aria-label={language === 'vi' ? 'Bảng xếp hạng' : 'Leaderboard'}
-              >
-                <Trophy className="h-4 w-4 text-[#FBBC04]" />
-                <span>BXH</span>
-              </button>
-
-              <button
-                type="button"
                 onClick={() => setAtlasOpen(true)}
-                className={`${pillClass} min-h-[44px] rounded-full px-3.5 py-2.5 text-sm font-bold cursor-pointer`}
+                className={`${pillClass} min-h-[44px] shrink-0 whitespace-nowrap rounded-full px-3.5 py-2.5 text-[13px] sm:text-sm font-bold cursor-pointer`}
               >
-                {language === 'vi' ? '7 ĐD' : 'Atlas'}
+                {language === 'vi' ? '7 Địa danh' : 'Atlas'}
               </button>
             </div>
           </div>
@@ -1582,7 +1581,7 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl p-6 ${cardClass}`}
+            className={`w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-3xl p-6 ${cardClass}`}
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
