@@ -18,10 +18,10 @@ export interface DragonMascotRig {
 
 /**
  * Generates a high-resolution procedural cotton T-shirt texture featuring
- * the 4-color Google Developer < > emblem, "GDGoC", and "DUT" badge.
+ * the DevFest { DevFest } Agentic Era 2026 lockup.
  * Mapped onto a LatheGeometry shirt rotated Math.PI on Y so u = 0.5 is dead-center front.
  */
-function createGdgocShirtTexture(): THREE.CanvasTexture {
+function createDevfestShirtTexture(): THREE.CanvasTexture {
   const width = 1024;
   const height = 512;
   const canvas = document.createElement('canvas');
@@ -50,77 +50,105 @@ function createGdgocShirtTexture(): THREE.CanvasTexture {
       ctx.fillRect((width / 4) * i, stripeY, width / 4 + 2, 10);
     });
 
-    // Helper to draw Google Developer < > bracket logo
-    const drawBrackets = (cx: number, cy: number, scale: number) => {
+    // Helper to draw geometric DevFest curly brace '{' (mirror horizontally for '}')
+    const drawCurlyBrace = (x: number, mirror: boolean, fillColor: string) => {
+      ctx.save();
+      ctx.translate(x, 0);
+      if (mirror) ctx.scale(-1, 1);
+
+      ctx.beginPath();
+      ctx.moveTo(10, -42);
+      ctx.lineTo(-2, -42);
+      ctx.quadraticCurveTo(-8, -42, -8, -36);
+      ctx.lineTo(-8, -11);
+      ctx.quadraticCurveTo(-8, -6, -15, -4);
+      ctx.lineTo(-15, 4);
+      ctx.quadraticCurveTo(-8, 6, -8, 11);
+      ctx.lineTo(-8, 36);
+      ctx.quadraticCurveTo(-8, 42, -2, 42);
+      ctx.lineTo(10, 42);
+      ctx.lineTo(10, 29);
+      ctx.lineTo(6, 29);
+      ctx.quadraticCurveTo(4, 29, 4, 26);
+      ctx.lineTo(4, 8);
+      ctx.quadraticCurveTo(4, 3, -1, 0);
+      ctx.quadraticCurveTo(4, -3, 4, -8);
+      ctx.lineTo(4, -26);
+      ctx.quadraticCurveTo(4, -29, 6, -29);
+      ctx.lineTo(10, -29);
+      ctx.closePath();
+
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+      ctx.strokeStyle = '#202124';
+      ctx.lineWidth = 4.5;
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.restore();
+    };
+
+    const drawDevFestLockup = (cx: number, cy: number, scale: number) => {
       ctx.save();
       ctx.translate(cx, cy);
       ctx.scale(scale, scale);
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.lineWidth = 20;
 
-      // Left '<' (Blue top, Red bottom)
-      ctx.strokeStyle = '#EA4335';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#0F172A';
+      ctx.font = '800 56px "Plus Jakarta Sans", "Inter", system-ui, sans-serif';
+      const textW = ctx.measureText('DevFest').width;
+      ctx.fillText('DevFest', 0, 0);
+
+      const braceOffset = textW * 0.5 + 22;
+      drawCurlyBrace(-braceOffset, false, '#FBBC04');
+      drawCurlyBrace(braceOffset, true, '#EA4335');
+
+      // Twin rounded badges: "Agentic Era" + "2026"
+      const pillY = 52;
+      const pillH = 40;
+      const leftW = 148;
+      const rightW = 76;
+      const gap = 10;
+      const startX = -(leftW + gap + rightW) / 2;
+
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#202124';
+
+      ctx.fillStyle = '#F9AB00';
       ctx.beginPath();
-      ctx.moveTo(-26, 0);
-      ctx.lineTo(-68, 34);
+      ctx.roundRect(startX, pillY, leftW, pillH, 20);
+      ctx.fill();
       ctx.stroke();
 
-      ctx.strokeStyle = '#4285F4';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 19px "JetBrains Mono", "Plus Jakarta Sans", monospace';
+      ctx.fillText('Agentic Era', startX + leftW / 2, pillY + pillH / 2 + 1);
+
+      const rightX = startX + leftW + gap;
+      ctx.fillStyle = '#EA4335';
       ctx.beginPath();
-      ctx.moveTo(-68, -34);
-      ctx.lineTo(-26, 0);
+      ctx.roundRect(rightX, pillY, rightW, pillH, 20);
+      ctx.fill();
       ctx.stroke();
 
-      // Right '>' (Yellow top, Green bottom)
-      ctx.strokeStyle = '#34A853';
-      ctx.beginPath();
-      ctx.moveTo(68, 0);
-      ctx.lineTo(26, 34);
-      ctx.stroke();
-
-      ctx.strokeStyle = '#FBBC04';
-      ctx.beginPath();
-      ctx.moveTo(26, -34);
-      ctx.lineTo(68, 0);
-      ctx.stroke();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '800 19px "JetBrains Mono", "Plus Jakarta Sans", monospace';
+      ctx.fillText('2026', rightX + rightW / 2, pillY + pillH / 2 + 1);
 
       ctx.restore();
     };
 
     // FRONT CHEST GRAPHIC (centered at x = 512, u = 0.5)
-    const fx = width * 0.5;
-    drawBrackets(fx, 180, 1.05);
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#0F172A';
-    ctx.font = '800 72px "Plus Jakarta Sans", "Inter", system-ui, sans-serif';
-    ctx.fillText('GDGoC', fx, 272);
-
-    // Rounded DUT pill badge under GDGoC
-    const pillW = 148;
-    const pillH = 48;
-    const pillX = fx - pillW / 2;
-    const pillY = 322;
-    ctx.fillStyle = '#2563EB';
-    ctx.beginPath();
-    ctx.roundRect(pillX, pillY, pillW, pillH, 24);
-    ctx.fill();
-
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 30px "JetBrains Mono", "Plus Jakarta Sans", monospace';
-    ctx.fillText('DUT', fx, pillY + pillH / 2 + 1);
+    drawDevFestLockup(width * 0.5, 240, 1.0);
 
     // BACK PRINT (centered across x = 0 / width seam so 360 spins look complete)
     [0, width].forEach((bx) => {
-      drawBrackets(bx, 185, 0.72);
-      ctx.fillStyle = '#1E293B';
-      ctx.font = '800 42px "Plus Jakarta Sans", system-ui, sans-serif';
-      ctx.fillText('GDGoC DUT', bx, 255);
+      drawDevFestLockup(bx, 226, 0.72);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = '#64748B';
-      ctx.font = '700 22px "Plus Jakarta Sans", system-ui, sans-serif';
-      ctx.fillText('ĐÀ NẴNG', bx, 295);
+      ctx.font = '700 20px "Plus Jakarta Sans", system-ui, sans-serif';
+      ctx.fillText('ĐÀ NẴNG', bx, 314);
     });
   }
 
@@ -133,8 +161,8 @@ function createGdgocShirtTexture(): THREE.CanvasTexture {
 }
 
 /**
- * Builds the 3D Golden Chibi Dragon Mascot inspired by the DevFest / GDGoC DUT mascot,
- * dressed in a crisp white GDGoC DUT t-shirt with short sleeves and grounded feet stance.
+ * Builds the 3D Golden Chibi Dragon Mascot inspired by the DevFest mascot,
+ * dressed in a crisp white DevFest t-shirt with short sleeves and grounded feet stance.
  * Bottom-center pivot at (0, 0, 0) so feet rest flush on the isometric tower top.
  */
 export function createDragonMascot3D(): DragonMascotRig {
@@ -171,7 +199,7 @@ export function createDragonMascot3D(): DragonMascotRig {
     metalness: 0.0,
   });
 
-  const shirtTex = createGdgocShirtTexture();
+  const shirtTex = createDevfestShirtTexture();
   const shirtFabricMat = new THREE.MeshStandardMaterial({
     map: shirtTex,
     roughness: 0.78,

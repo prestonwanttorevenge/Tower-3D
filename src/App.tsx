@@ -1095,7 +1095,7 @@ export default function App() {
           >
             <GdgocMascotSticker className="h-5 w-5 sm:h-6 sm:w-6 shrink-0" />
             <span className="font-mono-tabular text-[10px] sm:text-[10.5px] font-bold tracking-wide truncate">
-              {language === 'vi' ? 'Xem linh vật 3D · GDGoC DUT' : 'View 3D Mascot · GDGoC DUT'}
+              {language === 'vi' ? 'Xem linh vật 3D · DevFest' : 'View 3D Mascot · DevFest'}
             </span>
           </button>
 
@@ -1251,14 +1251,6 @@ export default function App() {
                     : language === 'vi'
                       ? 'Bắt đầu xây tháp'
                       : 'Start stacking'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setLeaderboardOpen(true)}
-                className={`${pillClass} min-h-[44px] inline-flex items-center gap-1.5 rounded-full px-3.5 py-2.5 text-sm font-bold cursor-pointer`}
-              >
-                <Trophy className="h-3.5 w-3.5 text-[#FBBC04]" />
-                <span>BXH</span>
               </button>
               <button
                 type="button"

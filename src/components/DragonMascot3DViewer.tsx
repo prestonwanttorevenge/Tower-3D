@@ -334,8 +334,8 @@ export const DragonMascot3DViewer: React.FC<DragonMascot3DViewerProps> = ({
         className="h-64 sm:h-72 w-full cursor-grab active:cursor-grabbing touch-none select-none"
         aria-label={
           language === 'vi'
-            ? 'Mô hình 3D xoay 360 độ linh vật rồng chibi GDGoC DUT'
-            : 'Interactive 3D GDGoC DUT chibi dragon mascot'
+            ? 'Mô hình 3D xoay 360 độ linh vật rồng chibi DevFest'
+            : 'Interactive 3D DevFest chibi dragon mascot'
         }
       />
 

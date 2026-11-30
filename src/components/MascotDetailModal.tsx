@@ -37,7 +37,7 @@ export const MascotDetailModal: React.FC<MascotDetailModalProps> = ({
 
         <div className="flex items-start justify-between gap-3">
           <span className="devfest-btn-yellow inline-flex rounded-full px-3 py-1 font-mono-tabular text-[10px] font-bold uppercase tracking-[0.08em]">
-            {language === 'vi' ? 'Linh vật 3D · GDGoC DUT' : '3D Mascot · GDGoC DUT'}
+            {language === 'vi' ? 'Linh vật 3D · DevFest' : '3D Mascot · DevFest'}
           </span>
 
           <button
@@ -60,7 +60,7 @@ export const MascotDetailModal: React.FC<MascotDetailModalProps> = ({
 
         <div className="mt-4">
           <h3 id="mascot-detail-title" className="font-display text-xl font-bold tracking-tight">
-            {language === 'vi' ? 'Rồng Vàng 3D · GDGoC DUT' : '3D Golden Dragon · GDGoC DUT'}
+            {language === 'vi' ? 'Rồng Vàng 3D · DevFest' : '3D Golden Dragon · DevFest'}
           </h3>
           <OrganizerLogos size="sm" align="start" isIncognito={isIncognito} className="mt-2" />
           <p
@@ -69,8 +69,8 @@ export const MascotDetailModal: React.FC<MascotDetailModalProps> = ({
             }`}
           >
             {language === 'vi'
-              ? 'Kéo để xoay 360° linh vật rồng chibi đội mũ rồng vàng, khoác áo thun GDGoC DUT đồng hành cùng bạn leo tháp DevFest 2026.'
-              : 'Drag to orbit 360° around the golden chibi dragon mascot in a GDGoC DUT tee climbing the DevFest 2026 tower.'}
+              ? 'Kéo để xoay 360° linh vật rồng chibi đội mũ rồng vàng, khoác áo thun DevFest đồng hành cùng bạn leo tháp DevFest 2026.'
+              : 'Drag to orbit 360° around the golden chibi dragon mascot in a DevFest tee climbing the DevFest 2026 tower.'}
           </p>
         </div>
 

@@ -223,7 +223,7 @@ export const DaNangLandmarkModel: React.FC<DaNangLandmarkModelProps> = ({
 
 export const GdgocMascotSticker: React.FC<{ className?: string; alt?: string }> = ({
   className = 'w-16 h-16',
-  alt = 'GDGoC DUT 3D Dragon Mascot',
+  alt = 'DevFest 3D Dragon Mascot',
 }) => {
   const [src, setSrc] = useState<string | null>(() => dragonMascotRenderer.getIconDataUrl());
 
