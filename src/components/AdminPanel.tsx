@@ -287,27 +287,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
     <div className="min-h-[100dvh] bg-[#EAF4FF] text-[#202124] px-3 py-4 sm:px-6 sm:py-6">
       <div className="mx-auto max-w-5xl space-y-4">
         {/* Top Bar */}
-        <header className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={onBackToGame}
-              className="devfest-pill min-h-[40px] inline-flex items-center gap-1.5 rounded-full px-3.5 text-xs font-bold cursor-pointer"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Về Game</span>
-            </button>
-            <div>
-              <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight">
-                Booth Control · DevFest 2026
-              </h1>
-              <p className="font-mono-tabular text-[10px] text-[#5F6368]">
-                {isLocalDemoMode ? 'LOCAL DEMO STORAGE' : 'CLOUD RUN + FIRESTORE API'}
-              </p>
+        <header className="flex flex-col gap-3">
+          <OrganizerLogos size="md" align="start" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                onClick={onBackToGame}
+                className="devfest-pill min-h-[40px] inline-flex items-center gap-1.5 rounded-full px-3.5 text-xs font-bold cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Về Game</span>
+              </button>
+              <div>
+                <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight">
+                  Booth Control · DevFest 2026
+                </h1>
+                <p className="font-mono-tabular text-[10px] text-[#5F6368]">
+                  {isLocalDemoMode ? 'LOCAL DEMO STORAGE' : 'CLOUD RUN + FIRESTORE API'}
+                </p>
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => void loadOverview(pin)}
@@ -334,6 +336,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
               <Trash2 className="h-3.5 w-3.5" />
               <span>{confirmReset ? 'Bấm lần nữa để xóa' : 'Reset'}</span>
             </button>
+            </div>
           </div>
         </header>
 

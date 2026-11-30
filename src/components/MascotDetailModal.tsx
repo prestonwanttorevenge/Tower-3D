@@ -37,7 +37,7 @@ export const MascotDetailModal: React.FC<MascotDetailModalProps> = ({
 
         <div className="flex items-start justify-between gap-3">
           <span className="devfest-btn-yellow inline-flex rounded-full px-3 py-1 font-mono-tabular text-[10px] font-bold uppercase tracking-[0.08em]">
-            {'{ DevFest } · Agentic Era · 2026'}
+            {language === 'vi' ? 'Linh vật 3D · GDGoC DUT' : '3D Mascot · GDGoC DUT'}
           </span>
 
           <button

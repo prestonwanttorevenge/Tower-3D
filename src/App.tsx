@@ -1095,8 +1095,7 @@ export default function App() {
           >
             <GdgocMascotSticker className="h-5 w-5 sm:h-6 sm:w-6 shrink-0" />
             <span className="font-mono-tabular text-[10px] sm:text-[10.5px] font-bold tracking-wide truncate">
-              <span className="font-extrabold text-[#B06000]">{'{'}</span> DevFest{' '}
-              <span className="font-extrabold text-[#EA4335]">{'}'}</span> · Agentic Era · 2026
+              {language === 'vi' ? 'Xem linh vật 3D · GDGoC DUT' : 'View 3D Mascot · GDGoC DUT'}
             </span>
           </button>
 
@@ -1604,13 +1603,10 @@ export default function App() {
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <p className="font-mono-tabular text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#4285F4]">
-                  {'{ DevFest } · Agentic Era · 2026'}
-                </p>
+                <OrganizerLogos size="sm" align="start" isIncognito={isIncognito} className="mb-2" />
                 <h2 id="guide-modal-title" className="mt-0.5 font-display text-lg font-bold tracking-tight">
                   {language === 'vi' ? 'Luật chơi & Sự kiện' : 'Scoring & Events'}
                 </h2>
-                <OrganizerLogos size="sm" align="start" isIncognito={isIncognito} className="mt-2" />
               </div>
               <button
                 type="button"
