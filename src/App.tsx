@@ -830,26 +830,7 @@ export default function App() {
       />
 
       {/* Compact Single-Row Top Bar */}
-      <header className="pointer-events-none absolute top-3 inset-x-3 sm:top-4 sm:inset-x-6 z-20 flex items-center justify-between gap-2">
-        <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
-          <div className={`inline-flex items-center gap-1.5 rounded-full px-2.5 sm:px-3 py-1.5 ${pillClass}`}>
-            <svg width="16" height="11" viewBox="0 0 24 16" fill="none" aria-hidden="true">
-              <path d="M9.5 2L3 8" stroke="#4285F4" strokeWidth="3.2" strokeLinecap="round" />
-              <path d="M3 8L9.5 14" stroke="#EA4335" strokeWidth="3.2" strokeLinecap="round" />
-              <path d="M14.5 2L21 8" stroke="#FBBC04" strokeWidth="3.2" strokeLinecap="round" />
-              <path d="M21 8L14.5 14" stroke="#34A853" strokeWidth="3.2" strokeLinecap="round" />
-            </svg>
-            <span
-              className={`font-display text-xs sm:text-sm font-bold tracking-tight whitespace-nowrap ${
-                gameState === 'PLAYING' ? 'hidden sm:inline' : ''
-              }`}
-            >
-              <span className="hidden min-[430px]:inline">DevFest - </span>
-              <span className={isIncognito ? 'text-[#8AB4F8]' : 'text-[#4285F4]'}>Tower 3D</span>
-            </span>
-          </div>
-        </div>
-
+      <header className="pointer-events-none absolute top-3 inset-x-3 sm:top-4 sm:inset-x-6 z-20 flex items-center justify-end gap-2">
         <div className="pointer-events-auto relative flex items-center gap-1.5 shrink-0">
           <button
             type="button"
