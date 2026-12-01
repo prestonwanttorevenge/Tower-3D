@@ -12,6 +12,9 @@ import {
   Maximize2,
   Pause,
   Play,
+  Gift,
+  Lock,
+  Sparkles,
 } from 'lucide-react';
 import {
   DaNangLandmark,
@@ -29,12 +32,9 @@ import {
 import {
   DEFAULT_EVENT_CONFIG,
   DeviceRecord,
-  EventMode,
   PublicEventConfig,
   RunTelemetry,
-  getAttemptsRemaining,
-  getDeviceEffectiveMode,
-  getDeviceRankScore,
+  isDevicePrizeEligible,
   toPublicConfig,
 } from './services/boothRules';
 import { getDeviceFingerprintHash, getOrCreateDeviceId } from './services/deviceIdentity';
@@ -92,11 +92,14 @@ export default function App() {
       return '';
     }
   });
-  const [accessCode, setAccessCode] = useState<string>('');
   const [startError, setStartError] = useState<string>('');
   const [isStarting, setIsStarting] = useState<boolean>(false);
+  const [lockNotice, setLockNotice] = useState<{ score: number; floor: number } | null>(null);
   const isStartingRef = useRef<boolean>(false);
   const sessionEpochRef = useRef<number>(0);
+  const sessionPollInFlightRef = useRef<boolean>(false);
+  const gameStateRef = useRef<GameState>(gameState);
+  gameStateRef.current = gameState;
   const nicknameInputRef = useRef<HTMLInputElement | null>(null);
 
   const runTrackerRef = useRef<{
@@ -169,7 +172,6 @@ export default function App() {
   const [incognitoBlocksLeft, setIncognitoBlocksLeft] = useState<number>(0);
   const [expandCharges, setExpandCharges] = useState<number>(1);
   const [canExpandBlock, setCanExpandBlock] = useState<boolean>(false);
-  const [activeRunMode, setActiveRunMode] = useState<EventMode>('BOOTH');
 
   // Signals & Modals
   const [dropSignal, setDropSignal] = useState<number>(0);
@@ -197,21 +199,75 @@ export default function App() {
     };
   }, []);
 
-  const refreshBoothSession = useCallback(async (id: string, fp: string) => {
-    if (!id) return;
-    const epoch = sessionEpochRef.current;
-    try {
-      const session = await boothApi.getSession(id, fp);
-      if (epoch !== sessionEpochRef.current) return;
-      setEventConfig(session.config);
-      setDeviceRecord(session.device);
-      if (session.device?.nickname) {
-        setNickname((prev) => prev || session.device?.nickname || '');
+  const submitFinishRun = useCallback(() => {
+    const t = runTrackerRef.current;
+    const runId = t.runId;
+    const finishDeviceId = t.deviceId || deviceId;
+    if (!runId || !finishDeviceId) return;
+
+    // Clear runId synchronously before async call to prevent duplicate finishes
+    t.runId = null;
+
+    const telemetry: RunTelemetry = {
+      floor: t.floor,
+      score: t.score,
+      perfectCount: t.perfectCount,
+      maxCombo: t.maxCombo,
+      dropsCount: t.dropsCount,
+      durationMs: Math.max(0, Date.now() - t.startedAtMs),
+      devfestCycles: t.devfestCycles,
+      goldenHits: t.goldenHits,
+      stormCleared: t.stormCleared,
+      beatHits: t.beatHits,
+    };
+
+    void boothApi
+      .finishRun(runId, finishDeviceId, telemetry)
+      .then((res) => {
+        sessionEpochRef.current += 1;
+        setDeviceRecord(res.device);
+        setEventConfig(res.config);
+      })
+      .catch(() => {
+        // ignore transient network errors
+      });
+  }, [deviceId]);
+
+  const refreshBoothSession = useCallback(
+    async (id: string, fp: string) => {
+      if (!id || sessionPollInFlightRef.current) return;
+      sessionPollInFlightRef.current = true;
+      const epoch = sessionEpochRef.current;
+      try {
+        const session = await boothApi.getSession(id, fp);
+        if (epoch !== sessionEpochRef.current) return;
+        setEventConfig(session.config);
+        setDeviceRecord(session.device);
+        if (session.device?.nickname) {
+          setNickname((prev) => prev || session.device?.nickname || '');
+        }
+        if (session.config.status === 'LOCKED' && gameStateRef.current === 'PLAYING') {
+          const savedScore = runTrackerRef.current.score;
+          const savedFloor = runTrackerRef.current.floor;
+          submitFinishRun();
+          setIncognitoBlocksLeft(0);
+          setDidYouMeanArmed(false);
+          setIsManualPaused(false);
+          setActiveToast(null);
+          setInspectedLandmark(null);
+          setLockNotice({ score: savedScore, floor: savedFloor });
+          setGameState('TITLE_MENU');
+        } else if (session.config.status === 'OPEN') {
+          setLockNotice(null);
+        }
+      } catch {
+        // keep existing state if offline
+      } finally {
+        sessionPollInFlightRef.current = false;
       }
-    } catch {
-      // keep existing state if offline
-    }
-  }, []);
+    },
+    [submitFinishRun]
+  );
 
   useEffect(() => {
     let active = true;
@@ -226,24 +282,25 @@ export default function App() {
     };
   }, [refreshBoothSession]);
 
-  // Live-sync config/device when Admin toggles BOOTH <-> FREE_PLAY or marks prize claimed
+  // Continuous live-sync for Admin OPEN/LOCKED toggle, prize threshold, and claim approval
   useEffect(() => {
-    if (!deviceId || isSubRoute || gameState === 'PLAYING') return;
+    if (!deviceId || isSubRoute) return;
     const sync = () => void refreshBoothSession(deviceId, fpHash);
     window.addEventListener('focus', sync);
     window.addEventListener('storage', sync);
 
-    const waitingForClaim =
-      eventConfig.mode === 'BOOTH' &&
-      Boolean(deviceRecord && !deviceRecord.claimed && getAttemptsRemaining(deviceRecord, eventConfig) <= 0);
-    const pollTimer = waitingForClaim ? window.setInterval(sync, 5000) : null;
+    const pollTimer = window.setInterval(() => {
+      if (!document.hidden) {
+        sync();
+      }
+    }, 2500);
 
     return () => {
       window.removeEventListener('focus', sync);
       window.removeEventListener('storage', sync);
-      if (pollTimer !== null) window.clearInterval(pollTimer);
+      window.clearInterval(pollTimer);
     };
-  }, [deviceId, deviceRecord, eventConfig, fpHash, gameState, isSubRoute, refreshBoothSession]);
+  }, [deviceId, fpHash, isSubRoute, refreshBoothSession]);
 
   useEffect(() => {
     soundFx.setIncognitoFilter(isIncognito);
@@ -286,7 +343,7 @@ export default function App() {
   }, []);
 
   const startNewGame = useCallback(async () => {
-    if (isStartingRef.current) return;
+    if (isStartingRef.current || eventConfig.status === 'LOCKED') return;
 
     const cleanName = nickname.trim();
     if (!cleanName) {
@@ -315,10 +372,11 @@ export default function App() {
         // ignore
       }
 
-      const res = await boothApi.startRun(activeId, activeFp, cleanName, accessCode);
+      const res = await boothApi.startRun(activeId, activeFp, cleanName);
       sessionEpochRef.current += 1;
       setDeviceRecord(res.device);
-      setActiveRunMode(res.mode);
+      setEventConfig(res.config);
+      setLockNotice(null);
 
       runTrackerRef.current = {
         runId: res.runId,
@@ -357,12 +415,16 @@ export default function App() {
       setGameState('PLAYING');
     } catch (err) {
       const apiErr = err as BoothApiError;
+      if (apiErr?.code === 'GAME_LOCKED') {
+        setEventConfig((prev) => ({ ...prev, status: 'LOCKED' }));
+        setGameState('TITLE_MENU');
+      }
       setStartError(apiErr?.message || 'Không thể bắt đầu lượt chơi.');
     } finally {
       isStartingRef.current = false;
       setIsStarting(false);
     }
-  }, [accessCode, deviceId, fpHash, language, nickname]);
+  }, [deviceId, eventConfig.status, fpHash, language, nickname]);
 
   const armDidYouMean = useCallback(() => {
     if (gameState !== 'PLAYING' || isManualPaused) return;
@@ -439,34 +501,7 @@ export default function App() {
         setDidYouMeanArmed(false);
         setIsManualPaused(false);
         setGameState('GAME_OVER');
-
-        const t = runTrackerRef.current;
-        const finishDeviceId = t.deviceId || deviceId;
-        if (t.runId && finishDeviceId) {
-          const telemetry: RunTelemetry = {
-            floor: t.floor,
-            score: t.score,
-            perfectCount: t.perfectCount,
-            maxCombo: t.maxCombo,
-            dropsCount: t.dropsCount,
-            durationMs: Math.max(0, Date.now() - t.startedAtMs),
-            devfestCycles: t.devfestCycles,
-            goldenHits: t.goldenHits,
-            stormCleared: t.stormCleared,
-            beatHits: t.beatHits,
-          };
-          void boothApi
-            .finishRun(t.runId, finishDeviceId, telemetry)
-            .then((res) => {
-              sessionEpochRef.current += 1;
-              setDeviceRecord(res.device);
-              setEventConfig(res.config);
-            })
-            .catch(() => {
-              // ignore transient network errors
-            });
-          runTrackerRef.current.runId = null;
-        }
+        submitFinishRun();
         return;
       }
 
@@ -645,7 +680,7 @@ export default function App() {
         }
       }
     },
-    [bestScore, deviceId, incognitoBlocksLeft, language, showToast]
+    [bestScore, incognitoBlocksLeft, language, showToast, submitFinishRun]
   );
 
   useEffect(() => {
@@ -654,7 +689,7 @@ export default function App() {
     const handleKeyDown = (e: KeyboardEvent) => {
       const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') {
-        if (e.key === 'Enter' && gameState === 'TITLE_MENU') {
+        if (e.key === 'Enter' && gameState === 'TITLE_MENU' && eventConfig.status === 'OPEN') {
           e.preventDefault();
           void startNewGame();
         }
@@ -675,7 +710,9 @@ export default function App() {
       if (e.code === 'Space' || e.code === 'Enter') {
         e.preventDefault();
         if (gameState === 'TITLE_MENU' || gameState === 'GAME_OVER') {
-          void startNewGame();
+          if (eventConfig.status === 'OPEN') {
+            void startNewGame();
+          }
         } else if (gameState === 'PLAYING' && !isManualPaused) {
           setDropSignal((s) => s + 1);
         }
@@ -696,6 +733,7 @@ export default function App() {
     activateIncognito,
     armDidYouMean,
     atlasOpen,
+    eventConfig.status,
     gameState,
     guideOpen,
     inspectedLandmark,
@@ -752,13 +790,9 @@ export default function App() {
     );
   }
 
-  const attemptsRemaining = getAttemptsRemaining(deviceRecord, eventConfig);
-  const totalBoothAllowed = eventConfig.maxAttempts + (deviceRecord?.bonusAttempts ?? 0);
-  const effectiveMode = getDeviceEffectiveMode(deviceRecord, eventConfig);
-  const isWaitingForClaim =
-    eventConfig.mode === 'BOOTH' &&
-    Boolean(deviceRecord && !deviceRecord.claimed && attemptsRemaining <= 0);
-  const rankBestScore = deviceRecord ? Math.max(bestScore, getDeviceRankScore(deviceRecord)) : bestScore;
+  const isLocked = eventConfig.status === 'LOCKED';
+  const isPrizeEligibleNow = isDevicePrizeEligible(deviceRecord, eventConfig);
+  const rankBestScore = deviceRecord ? Math.max(bestScore, deviceRecord.bestScore) : bestScore;
 
   const approxMeters = getAltitudeAtFloor(floor);
   const pillClass = isIncognito ? 'devfest-pill-dark' : 'devfest-pill';
@@ -786,7 +820,9 @@ export default function App() {
         onSelectLandmark={handleOpenLandmarkPopup}
         onSelectMascot={handleOpenMascotPopup}
         onStartGame={() => {
-          void startNewGame();
+          if (eventConfig.status === 'OPEN') {
+            void startNewGame();
+          }
         }}
         dropSignal={dropSignal}
         resetSignal={resetSignal}
@@ -812,18 +848,6 @@ export default function App() {
               <span className={isIncognito ? 'text-[#8AB4F8]' : 'text-[#4285F4]'}>Tower 3D</span>
             </span>
           </div>
-
-          {gameState === 'PLAYING' && (
-            <span
-              className={`inline-flex items-center rounded-full px-2.5 py-1 font-mono-tabular text-[11px] font-bold ${
-                activeRunMode === 'BOOTH' ? 'devfest-btn-yellow' : pillClass
-              }`}
-            >
-              {activeRunMode === 'BOOTH'
-                ? `${deviceRecord?.attemptsUsed ?? 1}/${totalBoothAllowed}`
-                : 'Free Rank'}
-            </span>
-          )}
         </div>
 
         <div className="pointer-events-auto relative flex items-center gap-1.5 shrink-0">
@@ -1111,155 +1135,205 @@ export default function App() {
           {/* Event Session Status Badge */}
           <div
             className={`mt-1.5 inline-flex items-center gap-1.5 rounded-full px-3 py-0.5 font-mono-tabular text-[10.5px] font-bold ${
-              effectiveMode === 'BOOTH'
-                ? 'bg-[#202124] text-[#FBBC04]'
-                : 'bg-[#34A853] text-white'
+              isLocked ? 'bg-[#EA4335] text-white' : 'bg-[#34A853] text-white'
             }`}
           >
+            {isLocked && <Lock className="h-3 w-3 shrink-0" />}
             <span>
-              {effectiveMode === 'BOOTH'
+              {isLocked
                 ? language === 'vi'
-                  ? `Booth nhận quà · Còn ${attemptsRemaining}/${totalBoothAllowed} lượt`
-                  : `Booth Gift Mode · ${attemptsRemaining}/${totalBoothAllowed} runs left`
-                : eventConfig.mode === 'BOOTH' && deviceRecord?.claimed
+                  ? 'Game đang tạm khóa · Nghe diễn giả'
+                  : 'Game Locked · Speaker Session'
+                : eventConfig.prizeMinScore > 0
                   ? language === 'vi'
-                    ? 'Đã nhận quà · Free Play (Cày Rank)'
-                    : 'Prize Claimed · Free Play (Rank)'
-                  : eventConfig.mode === 'BOOTH'
-                    ? language === 'vi'
-                      ? 'Hết 3 lượt quà · Đang mở Free Play (Cày Rank)'
-                      : '3 Prize Runs Done · Free Play (Rank)'
-                    : language === 'vi'
-                      ? 'Chế độ tự do · Cày Rank không giới hạn'
-                      : 'Free Play · Unlimited Rank'}
+                    ? `Game đang mở · Mốc quà ${eventConfig.prizeMinScore} pts`
+                    : `Game Open · Gift Goal ${eventConfig.prizeMinScore} pts`
+                  : language === 'vi'
+                    ? 'Game đang mở · Chơi tự do'
+                    : 'Game Open · Free Play'}
             </span>
           </div>
 
-          <div className="pointer-events-auto mt-2.5 w-full max-w-[330px] flex flex-col items-center gap-2.5">
-            {/* Show live claim ticket while waiting for BTC gift verification */}
-            {isWaitingForClaim && deviceRecord && (
-              <div className={`w-full rounded-3xl p-3.5 ${cardClass}`}>
-                <ClaimTicketCard
-                  device={deviceRecord}
-                  config={eventConfig}
-                  language={language}
-                  isIncognito={isIncognito}
-                />
-                <p className="mt-2 text-[11px] font-medium opacity-75">
-                  {language === 'vi'
-                    ? 'Đã chốt điểm nhận quà (3 lượt đầu) — đưa mã cho BTC hoặc chơi tiếp Free bên dưới để cày Rank!'
-                    : 'Prize score locked — show code to BTC or keep playing Free below for Rank!'}
-                </p>
+          <div className="pointer-events-auto mt-2.5 w-full max-w-[340px] flex flex-col items-center gap-2.5">
+            {isLocked ? (
+              <div className={`w-full rounded-3xl p-4 space-y-3 ${cardClass}`}>
+                <div className="mx-auto inline-flex h-11 w-11 items-center justify-center rounded-2xl border-2 border-[#202124] bg-[#FCE8E6] text-[#C5221F]">
+                  <Lock className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg font-bold leading-snug">
+                    {language === 'vi'
+                      ? 'Game đang tạm khóa'
+                      : 'Game Temporarily Locked'}
+                  </h2>
+                  <p className="mt-1 text-xs leading-relaxed opacity-80">
+                    {language === 'vi'
+                      ? 'Mời bạn tập trung lắng nghe diễn giả trên sân khấu! BTC sẽ mở lại game ngay sau phần chia sẻ.'
+                      : 'Please enjoy the speaker session! Organizers will reopen the game shortly.'}
+                  </p>
+                </div>
+
+                {lockNotice && (
+                  <div className="rounded-2xl border-2 border-[#34A853] bg-[#34A853]/12 px-3 py-2 text-xs font-semibold text-[#137333] dark:text-[#81C995]">
+                    {language === 'vi'
+                      ? `Điểm ván vừa rồi (${lockNotice.score} pts · ${lockNotice.floor}F) đã được tự động lưu!`
+                      : `Your in-progress run (${lockNotice.score} pts · ${lockNotice.floor}F) was automatically saved!`}
+                  </div>
+                )}
+
+                {isPrizeEligibleNow && deviceRecord && !deviceRecord.claimed && (
+                  <div className="space-y-2 pt-1">
+                    <div className="rounded-2xl border-2 border-[#202124] bg-[#FEF7E0] px-3 py-2 text-xs font-bold text-[#202124] flex items-center justify-center gap-1.5">
+                      <Gift className="h-4 w-4 text-[#EA4335] shrink-0" />
+                      <span>
+                        {language === 'vi'
+                          ? 'Bạn đã đủ điều kiện nhận quà — tới quầy Admin chờ duyệt nhé!'
+                          : 'Gift eligible — bring this code to the Admin desk!'}
+                      </span>
+                    </div>
+                    <ClaimTicketCard
+                      device={deviceRecord}
+                      config={eventConfig}
+                      language={language}
+                      isIncognito={isIncognito}
+                    />
+                  </div>
+                )}
+
+                {deviceRecord?.claimed && (
+                  <div
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono-tabular text-[11px] font-bold ${pillClass}`}
+                  >
+                    <span className="text-[#34A853]">{deviceRecord.claimCode}</span>
+                    <span className="opacity-50">·</span>
+                    <span>{language === 'vi' ? 'Đã duyệt nhận quà' : 'Prize Claimed'}</span>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setLeaderboardOpen(true)}
+                    className="devfest-btn-yellow min-h-[42px] inline-flex items-center gap-1.5 rounded-full px-4 text-xs font-bold cursor-pointer"
+                  >
+                    <Trophy className="h-3.5 w-3.5" />
+                    <span>{language === 'vi' ? 'Top 10 BXH' : 'Top 10'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAtlasOpen(true)}
+                    className={`${pillClass} min-h-[42px] rounded-full px-4 text-xs font-bold cursor-pointer`}
+                  >
+                    {language === 'vi' ? '7 Địa danh' : 'Landmarks'}
+                  </button>
+                </div>
               </div>
+            ) : (
+              <>
+                {isPrizeEligibleNow && deviceRecord && !deviceRecord.claimed && (
+                  <div className={`w-full rounded-3xl p-3.5 space-y-2 ${cardClass}`}>
+                    <div className="flex items-center justify-center gap-1.5 text-xs font-bold text-[#B45309] dark:text-[#FCD34D]">
+                      <Gift className="h-4 w-4 shrink-0" />
+                      <span>
+                        {language === 'vi'
+                          ? 'Đủ điều kiện nhận quà · Đưa mã tới Admin chờ duyệt!'
+                          : 'Gift ready · Show code to Admin for approval!'}
+                      </span>
+                    </div>
+                    <ClaimTicketCard
+                      device={deviceRecord}
+                      config={eventConfig}
+                      language={language}
+                      isIncognito={isIncognito}
+                    />
+                  </div>
+                )}
+
+                {deviceRecord?.claimed && (
+                  <div
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono-tabular text-[11px] font-bold ${pillClass}`}
+                  >
+                    <span className="text-[#34A853]">{deviceRecord.claimCode}</span>
+                    <span className="opacity-50">·</span>
+                    <span>{language === 'vi' ? 'Đã duyệt nhận quà' : 'Prize Claimed'}</span>
+                  </div>
+                )}
+
+                {/* Kahoot-style Nickname Input */}
+                <div className="w-full space-y-2">
+                  <input
+                    ref={nicknameInputRef}
+                    type="text"
+                    maxLength={28}
+                    value={nickname}
+                    onChange={(e) => {
+                      setNickname(e.target.value);
+                      if (startError) setStartError('');
+                    }}
+                    placeholder={
+                      language === 'vi' ? 'Nhập tên của bạn (như Kahoot)...' : 'Enter your nickname...'
+                    }
+                    className={`w-full min-h-[44px] rounded-full border-2 px-4 text-center text-sm font-bold transition-colors focus:outline-none ${
+                      isIncognito
+                        ? 'border-[#9AA0A6] bg-[#1B2232] text-white placeholder:text-[#9AA0A6]'
+                        : 'border-[#202124] bg-white text-[#202124] placeholder:text-[#5F6368]'
+                    }`}
+                  />
+
+                  {startError && (
+                    <p className="rounded-full bg-[#EA4335] px-3 py-1 text-[11px] font-bold text-white">
+                      {startError}
+                    </p>
+                  )}
+                </div>
+
+                {/* Mode Switch */}
+                <div className={`inline-flex items-center gap-1 rounded-full p-1 ${pillClass}`}>
+                  <button
+                    type="button"
+                    onClick={() => setGameMode('DANANG')}
+                    className={`min-h-[30px] rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                      gameMode === 'DANANG' ? 'bg-[#4285F4] text-white' : 'opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {language === 'vi' ? 'Đà Nẵng Landmarks' : 'Da Nang Landmarks'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setGameMode('CLASSIC')}
+                    className={`min-h-[30px] rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                      gameMode === 'CLASSIC' ? 'bg-[#4285F4] text-white' : 'opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {language === 'vi' ? 'Cổ điển' : 'Classic'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={isStarting}
+                    onClick={() => void startNewGame()}
+                    className="devfest-btn-blue min-h-[44px] rounded-full px-5 py-2.5 text-sm font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {isStarting
+                      ? language === 'vi'
+                        ? 'Đang vào...'
+                        : 'Starting...'
+                      : language === 'vi'
+                        ? 'Bắt đầu xây tháp'
+                        : 'Start stacking'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAtlasOpen(true)}
+                    className={`${pillClass} min-h-[44px] rounded-full px-3.5 py-2.5 text-sm font-bold cursor-pointer`}
+                  >
+                    {language === 'vi' ? '7 Địa danh' : 'Landmarks'}
+                  </button>
+                </div>
+              </>
             )}
-
-            {eventConfig.mode === 'BOOTH' && deviceRecord?.claimed && (
-              <div
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono-tabular text-[11px] font-bold ${pillClass}`}
-              >
-                <span className="text-[#34A853]">{deviceRecord.claimCode}</span>
-                <span className="opacity-50">·</span>
-                <span>{language === 'vi' ? 'Đã duyệt nhận quà' : 'Prize Claimed'}</span>
-              </div>
-            )}
-
-            {/* Kahoot-style Nickname Input (+ optional Free Play Access Code) */}
-            <div className="w-full space-y-2">
-              <input
-                ref={nicknameInputRef}
-                type="text"
-                maxLength={28}
-                value={nickname}
-                onChange={(e) => {
-                  setNickname(e.target.value);
-                  if (startError) setStartError('');
-                }}
-                placeholder={
-                  language === 'vi' ? 'Nhập tên của bạn (như Kahoot)...' : 'Enter your nickname...'
-                }
-                className={`w-full min-h-[44px] rounded-full border-2 px-4 text-center text-sm font-bold transition-colors focus:outline-none ${
-                  isIncognito
-                    ? 'border-[#9AA0A6] bg-[#1B2232] text-white placeholder:text-[#9AA0A6]'
-                    : 'border-[#202124] bg-white text-[#202124] placeholder:text-[#5F6368]'
-                }`}
-              />
-
-              {eventConfig.mode === 'FREE_PLAY' && eventConfig.requiresAccessCode && (
-                <input
-                  type="text"
-                  maxLength={24}
-                  value={accessCode}
-                  onChange={(e) => {
-                    setAccessCode(e.target.value);
-                    if (startError) setStartError('');
-                  }}
-                  placeholder={
-                    language === 'vi' ? 'Nhập mã vào chơi...' : 'Enter Free Play code...'
-                  }
-                  className={`w-full min-h-[40px] rounded-full border-2 px-4 text-center font-mono-tabular text-xs font-bold uppercase focus:outline-none ${
-                    isIncognito
-                      ? 'border-[#9AA0A6] bg-[#1B2232] text-white placeholder:text-[#9AA0A6]'
-                      : 'border-[#202124] bg-white text-[#202124] placeholder:text-[#5F6368]'
-                  }`}
-                />
-              )}
-
-              {startError && (
-                <p className="rounded-full bg-[#EA4335] px-3 py-1 text-[11px] font-bold text-white">
-                  {startError}
-                </p>
-              )}
-            </div>
-
-            {/* Mode Switch */}
-            <div className={`inline-flex items-center gap-1 rounded-full p-1 ${pillClass}`}>
-              <button
-                type="button"
-                onClick={() => setGameMode('DANANG')}
-                className={`min-h-[30px] rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
-                  gameMode === 'DANANG' ? 'bg-[#4285F4] text-white' : 'opacity-70 hover:opacity-100'
-                }`}
-              >
-                {language === 'vi' ? 'Đà Nẵng Landmarks' : 'Da Nang Landmarks'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setGameMode('CLASSIC')}
-                className={`min-h-[30px] rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
-                  gameMode === 'CLASSIC' ? 'bg-[#4285F4] text-white' : 'opacity-70 hover:opacity-100'
-                }`}
-              >
-                {language === 'vi' ? 'Cổ điển' : 'Classic'}
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                disabled={isStarting}
-                onClick={() => void startNewGame()}
-                className="devfest-btn-blue min-h-[44px] rounded-full px-5 py-2.5 text-sm font-bold cursor-pointer disabled:opacity-60"
-              >
-                {isStarting
-                  ? language === 'vi'
-                    ? 'Đang vào...'
-                    : 'Starting...'
-                  : effectiveMode === 'FREE_PLAY'
-                    ? language === 'vi'
-                      ? 'Chơi Free · Cày Rank'
-                      : 'Free Play · Rank'
-                    : language === 'vi'
-                      ? 'Bắt đầu xây tháp'
-                      : 'Start stacking'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setAtlasOpen(true)}
-                className={`${pillClass} min-h-[44px] rounded-full px-3.5 py-2.5 text-sm font-bold cursor-pointer`}
-              >
-                {language === 'vi' ? '7 Địa danh' : 'Landmarks'}
-              </button>
-            </div>
           </div>
         </div>
       )}
@@ -1329,17 +1403,83 @@ export default function App() {
               <span>{perfectCountRun} Perfect</span>
             </div>
 
-            {/* Booth Mode Verification Ticket (stays visible until BTC marks claimed) */}
-            {eventConfig.mode === 'BOOTH' && deviceRecord && !deviceRecord.claimed && (
-              <div className="mt-3.5">
-                <ClaimTicketCard
-                  device={deviceRecord}
-                  config={eventConfig}
-                  language={language}
-                  isIncognito={isIncognito}
-                />
-              </div>
-            )}
+            {/* Prize Eligibility Celebration & Claim Ticket (shown only at Game Over) */}
+            {(() => {
+              const bestForPrize = Math.max(score, deviceRecord?.bestScore ?? 0);
+              const eligibleForPrize =
+                eventConfig.prizeMinScore > 0 &&
+                !deviceRecord?.flagged &&
+                bestForPrize >= eventConfig.prizeMinScore;
+
+              if (eligibleForPrize && !deviceRecord?.claimed) {
+                return (
+                  <div className="mt-3.5 space-y-2.5">
+                    <div className="rounded-2xl border-2 border-[#202124] bg-gradient-to-br from-[#FEF7E0] via-[#FFF8E1] to-[#E6F4EA] p-3 text-left text-[#202124] shadow-[0_3px_0_#202124]">
+                      <div className="flex items-start gap-2.5">
+                        <div className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-2 border-[#202124] bg-[#FBBC04] text-[#202124]">
+                          <Gift className="h-4.5 w-4.5" />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="flex items-center gap-1 font-display text-sm font-bold leading-snug">
+                            <Sparkles className="h-3.5 w-3.5 text-[#EA4335] shrink-0" />
+                            <span>
+                              {language === 'vi'
+                                ? 'Chúc mừng! Bạn đã đủ điều kiện nhận quà'
+                                : 'Congrats! You unlocked the gift goal'}
+                            </span>
+                          </p>
+                          <p className="mt-0.5 text-[11.5px] font-medium leading-snug text-[#3C4043]">
+                            {language === 'vi'
+                              ? 'Hãy tới quầy Admin đưa mã thiết bị bên dưới và chờ BTC duyệt quà nhé!'
+                              : 'Visit the Admin desk with your device code below and wait for BTC approval!'}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+
+                    {deviceRecord ? (
+                      <ClaimTicketCard
+                        device={deviceRecord}
+                        config={eventConfig}
+                        language={language}
+                        isIncognito={isIncognito}
+                      />
+                    ) : (
+                      <div className="rounded-2xl border-2 border-[#202124] bg-[#EEF4FE] p-3 font-mono-tabular text-xs font-bold text-[#1A73E8]">
+                        {language === 'vi' ? 'Đang tạo mã nhận quà...' : 'Generating claim ticket...'}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (deviceRecord?.claimed) {
+                return (
+                  <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border-2 border-[#34A853] bg-[#34A853]/12 px-3 py-1 font-mono-tabular text-[11px] font-bold text-[#137333] dark:text-[#81C995]">
+                    <span>{deviceRecord.claimCode}</span>
+                    <span>·</span>
+                    <span>
+                      {language === 'vi'
+                        ? 'Đã duyệt nhận quà ✓ · Tiếp tục cày Top 10!'
+                        : 'Gift Claimed ✓ · Keep climbing Top 10!'}
+                    </span>
+                  </div>
+                );
+              }
+
+              if (eventConfig.prizeMinScore > 0 && !deviceRecord?.flagged) {
+                const missing = Math.max(1, eventConfig.prizeMinScore - bestForPrize);
+                return (
+                  <p className="mt-3 rounded-2xl border border-[#202124]/20 bg-[#F8F9FA] dark:bg-[#0D1322] px-3 py-2 font-mono-tabular text-[11px] font-semibold">
+                    {language === 'vi'
+                      ? `Còn thiếu ${missing} điểm nữa để chạm mốc nhận quà (${eventConfig.prizeMinScore} pts)!`
+                      : `${missing} more pts to reach the gift goal (${eventConfig.prizeMinScore} pts)!`}
+                  </p>
+                );
+              }
+
+              return null;
+            })()}
 
             {currentLandmark && (
               <button
@@ -1374,20 +1514,25 @@ export default function App() {
             )}
 
             <div className="mt-3.5 flex items-center gap-2">
-              <button
-                type="button"
-                disabled={isStarting}
-                onClick={() => void startNewGame()}
-                className="devfest-btn-blue min-h-[44px] flex-1 whitespace-nowrap rounded-full px-3.5 py-2.5 text-[13px] sm:text-sm font-bold cursor-pointer disabled:opacity-60"
-              >
-                {effectiveMode === 'BOOTH'
-                  ? language === 'vi'
-                    ? `Chơi lượt tiếp (còn ${attemptsRemaining})`
-                    : `Next run (${attemptsRemaining} left)`
-                  : language === 'vi'
-                    ? 'Chơi tiếp Free · Cày Rank'
-                    : 'Play Free · Rank'}
-              </button>
+              {isLocked ? (
+                <button
+                  type="button"
+                  onClick={() => setLeaderboardOpen(true)}
+                  className="devfest-btn-yellow min-h-[44px] flex-1 whitespace-nowrap rounded-full px-3.5 py-2.5 text-[13px] sm:text-sm font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
+                >
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                  <span>{language === 'vi' ? 'Đang khóa · Xem Top 10' : 'Locked · Top 10'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isStarting}
+                  onClick={() => void startNewGame()}
+                  className="devfest-btn-blue min-h-[44px] flex-1 whitespace-nowrap rounded-full px-3.5 py-2.5 text-[13px] sm:text-sm font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {language === 'vi' ? 'Chơi lại · Cày Top 10' : 'Play Again · Top 10'}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1617,12 +1762,12 @@ export default function App() {
             <div className="mt-4 space-y-3.5 text-sm leading-relaxed">
               <div>
                 <h3 className="font-mono-tabular text-xs font-bold uppercase tracking-[0.12em] opacity-65">
-                  01 / Booth & Free Play
+                  {language === 'vi' ? '01 / Mở Game, Nhận Quà & Top 10' : '01 / Open Play, Gifts & Top 10'}
                 </h3>
                 <p className="mt-1 text-[13px] opacity-90">
                   {language === 'vi'
-                    ? '3 lượt đầu trong Booth mode dùng để chốt điểm nhận quà & mã DF-XXXX. Hết 3 lượt hoặc sau khi BTC duyệt quà, bạn tự động chuyển sang Free Play để cày Rank BXH mà không ghi đè điểm nhận quà.'
-                    : 'Your first 3 Booth runs lock your prize score and DF-XXXX code. After 3 runs or BTC approval, you seamlessly continue in Free Play for the Leaderboard without overwriting your prize score.'}
+                    ? 'Khi Admin Mở game, bạn chơi tự do không giới hạn lượt và cạnh tranh Top 10 thời gian thực. Đạt từ mốc điểm quà trở lên (hiện ở cuối ván), hãy mang mã DF-XXXX tới quầy Admin để BTC duyệt quà (mỗi thiết bị nhận 1 lần). Khi Admin Khóa game lúc có diễn giả, ván đang chơi sẽ tự động dừng và lưu điểm.'
+                    : 'When Admin opens the game, play freely for the real-time Top 10 leaderboard. Reaching the gift score threshold unlocks a DF-XXXX ticket at Game Over — bring it to the Admin desk for approval (1 gift per device). When Admin locks the game for speaker talks, active runs stop and save automatically.'}
                 </p>
               </div>
 

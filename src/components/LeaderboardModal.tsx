@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, Trophy, X } from 'lucide-react';
 import { DANANG_LANDMARKS, formatAltitude } from '../data/landmarks';
 import { boothApi } from '../services/boothApi';
@@ -13,6 +13,8 @@ interface LeaderboardModalProps {
   isIncognito: boolean;
 }
 
+const MODAL_POLL_INTERVAL_MS = 3000;
+
 export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   isOpen,
   onClose,
@@ -22,29 +24,61 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
 }) => {
   const [data, setData] = useState<LeaderboardResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await boothApi.getLeaderboard(deviceId || undefined);
-      setData(res);
-    } catch {
-      // keep previous snapshot
-    } finally {
-      setLoading(false);
-    }
-  }, [deviceId]);
+  const load = useCallback(
+    async (silent = false) => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      if (!silent) setLoading(true);
+      try {
+        const res = await boothApi.getLeaderboard(deviceId || undefined);
+        if (mountedRef.current) setData(res);
+      } catch {
+        // keep previous snapshot
+      } finally {
+        inFlightRef.current = false;
+        if (mountedRef.current) setLoading(false);
+      }
+    },
+    [deviceId]
+  );
 
   useEffect(() => {
-    if (isOpen) {
-      void load();
-    }
+    mountedRef.current = true;
+    if (!isOpen) return () => {
+      mountedRef.current = false;
+    };
+
+    void load(false);
+
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) {
+        void load(true);
+      }
+    }, MODAL_POLL_INTERVAL_MS);
+
+    const onVisibility = () => {
+      if (!document.hidden) void load(true);
+    };
+    const onStorage = () => void load(true);
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('storage', onStorage);
+
+    return () => {
+      mountedRef.current = false;
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('storage', onStorage);
+    };
   }, [isOpen, load]);
 
   if (!isOpen) return null;
 
   const myEntry = data?.myEntry ?? null;
-  const entries = data?.entries ?? [];
+  const entries = (data?.entries ?? []).slice(0, 10);
 
   return (
     <div
@@ -66,23 +100,26 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
           }`}
         >
           <div>
-            <p className="font-mono-tabular text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#FBBC04]">
-              {language === 'vi' ? 'Cày Rank · Tất cả chế độ' : 'Rank Mode · All Runs'} ·{' '}
-              {data?.totalPlayers ?? 0} {language === 'vi' ? 'người chơi' : 'players'}
+            <p className="inline-flex items-center gap-1.5 font-mono-tabular text-[10.5px] font-bold uppercase tracking-[0.12em] text-[#34A853]">
+              <span className="h-2 w-2 rounded-full bg-[#34A853] animate-pulse" />
+              <span>
+                {language === 'vi' ? 'Top 10 · Thời gian thực' : 'Top 10 · Live'} ·{' '}
+                {data?.totalPlayers ?? 0} {language === 'vi' ? 'người chơi' : 'players'}
+              </span>
             </p>
             <h2
               id="leaderboard-modal-title"
               className="mt-0.5 flex items-center gap-2 font-display text-lg font-bold tracking-tight"
             >
               <Trophy className="h-4.5 w-4.5 text-[#FBBC04]" />
-              <span>{language === 'vi' ? 'Bảng Xếp Hạng' : 'Leaderboard'}</span>
+              <span>{language === 'vi' ? 'Top 10 Bảng Xếp Hạng' : 'Top 10 Leaderboard'}</span>
             </h2>
           </div>
 
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => void load()}
+              onClick={() => void load(false)}
               className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full border-2 transition-colors cursor-pointer ${
                 isIncognito
                   ? 'border-[#9AA0A6] text-[#E8EAED] hover:bg-[#3C4043]'

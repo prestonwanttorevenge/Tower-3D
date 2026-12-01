@@ -9,7 +9,7 @@ interface LeaderboardDisplayPageProps {
   onBackToGame: () => void;
 }
 
-const POLL_INTERVAL_MS = 4000;
+const POLL_INTERVAL_MS = 2500;
 
 const PODIUM_STYLE: Record<number, { badge: string; cardAccent: string; label: string }> = {
   1: {
@@ -128,9 +128,9 @@ export const LeaderboardDisplayPage: React.FC<LeaderboardDisplayPageProps> = ({
     }
   };
 
-  const entries = data?.entries ?? [];
+  const entries = (data?.entries ?? []).slice(0, 10);
   const podiumEntries = entries.slice(0, 3);
-  const restEntries = entries.slice(3, 20);
+  const restEntries = entries.slice(3, 10);
   const totalPlayers = data?.totalPlayers ?? 0;
 
   const formattedTime = lastUpdatedAt
@@ -157,7 +157,7 @@ export const LeaderboardDisplayPage: React.FC<LeaderboardDisplayPageProps> = ({
               <OrganizerLogos size="md" align="start" />
               <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-[#202124] bg-[#E6F4EA] px-2.5 py-0.5 font-mono-tabular text-[11px] font-bold uppercase tracking-wider text-[#137333]">
                 <span className="h-2 w-2 rounded-full bg-[#34A853] animate-pulse" />
-                {isLocalDemoMode ? 'Local Demo' : 'LIVE'}
+                {isLocalDemoMode ? 'Local Demo · Live' : 'LIVE · Top 10'}
               </span>
               {syncError && (
                 <span className="inline-flex items-center gap-1 rounded-full border-2 border-[#202124] bg-[#FCE8E6] px-2.5 py-0.5 font-mono-tabular text-[11px] font-bold text-[#C5221F]">
@@ -168,7 +168,7 @@ export const LeaderboardDisplayPage: React.FC<LeaderboardDisplayPageProps> = ({
             </div>
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight flex items-center gap-2.5">
               <Trophy className="h-6 w-6 sm:h-7 sm:w-7 text-[#FBBC04] shrink-0" />
-              <span>Bảng Xếp Hạng Trực Tiếp</span>
+              <span>Top 10 Bảng Xếp Hạng Trực Tiếp</span>
             </h1>
           </div>
 
@@ -270,7 +270,7 @@ export const LeaderboardDisplayPage: React.FC<LeaderboardDisplayPageProps> = ({
             </section>
 
             {restEntries.length > 0 && (
-              <section aria-label="Xếp hạng tiếp theo" className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <section aria-label="Hạng 4 đến 10" className="grid grid-cols-1 lg:grid-cols-2 gap-3">
                 {restEntries.map((entry) => {
                   const landmarkName = getLandmarkName(entry.landmarkId);
                   return (

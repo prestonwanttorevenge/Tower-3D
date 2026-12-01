@@ -1,31 +1,38 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Award,
   CheckCircle2,
   Download,
   Lock,
-  Plus,
+  LogOut,
   RefreshCw,
   Search,
   ShieldAlert,
   Trash2,
   Unlock,
 } from 'lucide-react';
-import { AdminOverviewResponse, DeviceRecord, EventMode } from '../services/boothRules';
-import { DEMO_ADMIN_PIN, boothApi, isLocalDemoMode } from '../services/boothApi';
+import {
+  AdminOverviewResponse,
+  DeviceRecord,
+  GameStatus,
+  isDevicePrizeEligible,
+} from '../services/boothRules';
+import { BoothApiError, boothApi, isLocalDemoMode } from '../services/boothApi';
 import { OrganizerLogos } from './OrganizerLogos';
 
 interface AdminPanelProps {
   onBackToGame: () => void;
 }
 
-type FilterTab = 'ALL' | 'UNCLAIMED' | 'CLAIMED' | 'SUSPECT';
-const ADMIN_PIN_SESSION_KEY = 'stacklab_admin_pin_session_v1';
+type FilterTab = 'ALL' | 'ELIGIBLE' | 'CLAIMED' | 'SUSPECT';
+const ADMIN_TOKEN_SESSION_KEY = 'stacklab_admin_token_v1';
+const ADMIN_POLL_MS = 5000;
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
-  const [pin, setPin] = useState<string>(() => {
+  const [token, setToken] = useState<string>(() => {
     try {
-      return sessionStorage.getItem(ADMIN_PIN_SESSION_KEY) || '';
+      return sessionStorage.getItem(ADMIN_TOKEN_SESSION_KEY) || '';
     } catch {
       return '';
     }
@@ -36,50 +43,87 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
   const [loading, setLoading] = useState<boolean>(false);
   const [overview, setOverview] = useState<AdminOverviewResponse | null>(null);
 
-  // Editable config state
-  const [modeDraft, setModeDraft] = useState<EventMode>('BOOTH');
-  const [maxAttemptsDraft, setMaxAttemptsDraft] = useState<number>(3);
-  const [prizeMinDraft, setPrizeMinDraft] = useState<number>(0);
-  const [freePlayCodeDraft, setFreePlayCodeDraft] = useState<string>('');
+  const [statusDraft, setStatusDraft] = useState<GameStatus>('OPEN');
+  const [prizeMinDraft, setPrizeMinDraft] = useState<number>(30);
   const [savingConfig, setSavingConfig] = useState<boolean>(false);
   const [statusMsg, setStatusMsg] = useState<string>('');
 
-  // Filters
   const [query, setQuery] = useState<string>('');
   const [filterTab, setFilterTab] = useState<FilterTab>('ALL');
   const [confirmReset, setConfirmReset] = useState<boolean>(false);
+  const pollInFlightRef = useRef<boolean>(false);
+  const dirtyPrizeMinRef = useRef<boolean>(false);
 
-  const loadOverview = useCallback(async (activePin: string) => {
-    setLoading(true);
+  const clearAdminSession = useCallback((message = '') => {
     try {
-      const data = await boothApi.adminGetOverview(activePin);
-      setOverview(data);
-      setModeDraft(data.config.mode);
-      setMaxAttemptsDraft(data.config.maxAttempts);
-      setPrizeMinDraft(data.config.prizeMinScore);
-      setFreePlayCodeDraft(data.config.freePlayCode);
-      setAuthed(true);
-      setAuthError('');
-    } catch (err) {
-      setAuthed(false);
-      setAuthError((err as Error).message || 'Không thể tải dữ liệu');
-    } finally {
-      setLoading(false);
+      sessionStorage.removeItem(ADMIN_TOKEN_SESSION_KEY);
+    } catch {
+      // ignore
     }
+    setToken('');
+    setAuthed(false);
+    setOverview(null);
+    setAuthError(message);
   }, []);
 
-  useEffect(() => {
-    if (pin) {
-      void loadOverview(pin);
-    }
-  }, [pin, loadOverview]);
+  const handleAuthFailure = useCallback(
+    (err: unknown): boolean => {
+      if (err instanceof BoothApiError && err.status === 401) {
+        clearAdminSession('Phiên quản trị đã hết hạn, vui lòng đăng nhập lại.');
+        return true;
+      }
+      return false;
+    },
+    [clearAdminSession]
+  );
+
+  const loadOverview = useCallback(
+    async (activeToken: string, silent = false) => {
+      if (silent && pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      if (!silent) setLoading(true);
+      try {
+        const data = await boothApi.adminGetOverview(activeToken);
+        setOverview(data);
+        setStatusDraft(data.config.status);
+        if (!dirtyPrizeMinRef.current) {
+          setPrizeMinDraft(data.config.prizeMinScore);
+        }
+        setAuthed(true);
+        setAuthError('');
+      } catch (err) {
+        if (!handleAuthFailure(err) && !silent) {
+          setAuthed(false);
+          setAuthError((err as Error).message || 'Không thể tải dữ liệu');
+        }
+      } finally {
+        pollInFlightRef.current = false;
+        if (!silent) setLoading(false);
+      }
+    },
+    [handleAuthFailure]
+  );
 
   useEffect(() => {
-    if (!authed || !pin) return;
-    const onStorage = () => void loadOverview(pin);
+    if (token) {
+      void loadOverview(token, false);
+    }
+  }, [token, loadOverview]);
+
+  useEffect(() => {
+    if (!authed || !token) return;
+    const onStorage = () => void loadOverview(token, true);
+    const intervalId = window.setInterval(() => {
+      if (!document.hidden) {
+        void loadOverview(token, true);
+      }
+    }, ADMIN_POLL_MS);
     window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }, [authed, loadOverview, pin]);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [authed, loadOverview, token]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,89 +132,108 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
     setLoading(true);
     setAuthError('');
     try {
-      await boothApi.adminLogin(candidate);
+      const res = await boothApi.adminLogin(candidate);
       try {
-        sessionStorage.setItem(ADMIN_PIN_SESSION_KEY, candidate);
+        sessionStorage.setItem(ADMIN_TOKEN_SESSION_KEY, res.token);
       } catch {
         // ignore
       }
-      setPin(candidate);
-      await loadOverview(candidate);
+      setPinInput('');
+      setToken(res.token);
+      await loadOverview(res.token, false);
     } catch (err) {
-      setAuthError((err as Error).message || 'Sai mã PIN');
+      setAuthError((err as Error).message || 'Sai mã PIN quản trị.');
       setLoading(false);
     }
   };
 
-  const showTempStatus = (msg: string) => {
-    setStatusMsg(msg);
-    window.setTimeout(() => setStatusMsg(''), 2500);
+  const handleLogout = () => {
+    clearAdminSession('');
   };
 
-  const handleToggleMode = async (nextMode: EventMode) => {
-    if (!pin) return;
+  const showTempStatus = (msg: string) => {
+    setStatusMsg(msg);
+    window.setTimeout(() => setStatusMsg(''), 2800);
+  };
+
+  const handleToggleStatus = async (nextStatus: GameStatus) => {
+    if (!token) return;
     setSavingConfig(true);
     try {
-      const updated = await boothApi.adminUpdateConfig(pin, { mode: nextMode });
-      setModeDraft(updated.mode);
-      await loadOverview(pin);
+      const updated = await boothApi.adminUpdateConfig(token, { status: nextStatus });
+      setStatusDraft(updated.status);
+      await loadOverview(token, false);
       showTempStatus(
-        nextMode === 'BOOTH'
-          ? 'Đã chuyển sang BOOTH (Giới hạn lượt · Nhận quà)'
-          : 'Đã mở khóa FREE PLAY (Chơi tự do · Không quà)'
+        nextStatus === 'OPEN'
+          ? 'Đã MỞ GAME — mọi người chơi có thể vào chơi & đua Top 10.'
+          : 'Đã KHÓA GAME — tất cả ván đang chơi đã dừng và tự động lưu điểm.'
       );
+    } catch (err) {
+      if (!handleAuthFailure(err)) {
+        showTempStatus((err as Error).message || 'Không thể cập nhật trạng thái.');
+      }
     } finally {
       setSavingConfig(false);
     }
   };
 
-  const handleSaveSettings = async (e: React.FormEvent) => {
+  const handleSavePrizeMin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pin) return;
+    if (!token) return;
     setSavingConfig(true);
     try {
-      await boothApi.adminUpdateConfig(pin, {
-        mode: modeDraft,
-        maxAttempts: maxAttemptsDraft,
-        prizeMinScore: prizeMinDraft,
-        freePlayCode: freePlayCodeDraft,
-      });
-      await loadOverview(pin);
-      showTempStatus('Đã lưu cấu hình máy chủ.');
+      const cleanScore = Math.max(0, Math.floor(Number(prizeMinDraft) || 0));
+      await boothApi.adminUpdateConfig(token, { prizeMinScore: cleanScore });
+      dirtyPrizeMinRef.current = false;
+      await loadOverview(token, false);
+      showTempStatus(
+        cleanScore > 0
+          ? `Đã cập nhật mốc nhận quà: ${cleanScore} điểm.`
+          : 'Đã tắt mốc điểm nhận quà (0 điểm).'
+      );
+    } catch (err) {
+      if (!handleAuthFailure(err)) {
+        showTempStatus((err as Error).message || 'Không thể lưu mốc điểm.');
+      }
     } finally {
       setSavingConfig(false);
     }
   };
 
   const handleMarkClaimed = async (dev: DeviceRecord, nextClaimed: boolean) => {
-    if (!pin) return;
-    await boothApi.adminMarkClaimed(pin, dev.deviceId, nextClaimed);
-    await loadOverview(pin);
-    showTempStatus(
-      nextClaimed
-        ? `Đã xác nhận phát quà cho ${dev.nickname} (${dev.claimCode})`
-        : `Đã hoàn tác trạng thái phát quà của ${dev.claimCode}`
-    );
-  };
-
-  const handleGrantAttempt = async (dev: DeviceRecord) => {
-    if (!pin) return;
-    await boothApi.adminGrantExtraAttempt(pin, dev.deviceId);
-    await loadOverview(pin);
-    showTempStatus(`Đã cấp thêm +1 lượt cho ${dev.nickname} (${dev.claimCode})`);
+    if (!token) return;
+    try {
+      await boothApi.adminMarkClaimed(token, dev.deviceId, nextClaimed);
+      await loadOverview(token, false);
+      showTempStatus(
+        nextClaimed
+          ? `Đã xác nhận phát quà cho ${dev.nickname} (${dev.claimCode})`
+          : `Đã hoàn tác trạng thái phát quà của ${dev.claimCode}`
+      );
+    } catch (err) {
+      if (!handleAuthFailure(err)) {
+        showTempStatus((err as Error).message || 'Không thể cập nhật phát quà.');
+      }
+    }
   };
 
   const handleResetAll = async () => {
-    if (!pin) return;
+    if (!token) return;
     if (!confirmReset) {
       setConfirmReset(true);
       window.setTimeout(() => setConfirmReset(false), 4000);
       return;
     }
-    await boothApi.adminResetAll(pin);
-    setConfirmReset(false);
-    await loadOverview(pin);
-    showTempStatus('Đã xóa toàn bộ danh sách thiết bị.');
+    try {
+      await boothApi.adminResetAll(token);
+      setConfirmReset(false);
+      await loadOverview(token, false);
+      showTempStatus('Đã xóa toàn bộ danh sách thiết bị.');
+    } catch (err) {
+      if (!handleAuthFailure(err)) {
+        showTempStatus((err as Error).message || 'Không thể reset dữ liệu.');
+      }
+    }
   };
 
   const handleExportCsv = () => {
@@ -181,9 +244,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
       'bestScore',
       'bestFloor',
       'bestAltitudeMeters',
-      'attemptsUsed',
-      'bonusAttempts',
+      'runsPlayed',
+      'eligibleForPrize',
       'claimed',
+      'claimedAt',
       'duplicateFp',
       'flagged',
       'flagReason',
@@ -196,9 +260,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
         d.bestScore,
         d.bestFloor,
         d.bestAltitudeMeters,
-        d.attemptsUsed,
-        d.bonusAttempts,
+        d.runsPlayed,
+        isDevicePrizeEligible(d, overview.config),
         d.claimed,
+        d.claimedAt ? new Date(d.claimedAt).toISOString() : '',
         d.duplicateFp,
         d.flagged,
         d.flagReason || '',
@@ -211,7 +276,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `devfest-tower3d-booth-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `devfest-tower3d-admin-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -220,7 +285,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
     if (!overview) return [];
     const q = query.trim().toLowerCase();
     return overview.devices.filter((d) => {
-      if (filterTab === 'UNCLAIMED' && d.claimed) return false;
+      const eligible = isDevicePrizeEligible(d, overview.config);
+      if (filterTab === 'ELIGIBLE' && (!eligible || d.claimed)) return false;
       if (filterTab === 'CLAIMED' && !d.claimed) return false;
       if (filterTab === 'SUSPECT' && !d.duplicateFp && !d.flagged) return false;
       if (!q) return true;
@@ -238,15 +304,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
         <div className="devfest-card w-full max-w-sm rounded-3xl p-6">
           <OrganizerLogos size="sm" align="start" className="mb-3" />
           <span className="devfest-btn-yellow inline-flex rounded-full px-3 py-1 font-mono-tabular text-[10px] font-bold uppercase tracking-wider">
-            BTC Console · DevFest 2026
+            Admin Console · DevFest 2026
           </span>
           <h1 className="mt-3 font-display text-2xl font-bold tracking-tight">
-            Kiểm soát Booth Game
+            Quản Trị Sự Kiện
           </h1>
           <p className="mt-1 text-xs text-[#5F6368]">
-            {isLocalDemoMode
-              ? `Đang chạy Local Demo mode (PIN mặc định: ${DEMO_ADMIN_PIN})`
-              : 'Nhập mã PIN quản trị máy chủ để kiểm tra mã đổi quà và bật/tắt giới hạn lượt.'}
+            Đăng nhập bằng mã PIN quản trị để điều khiển Mở/Khóa game, đặt mốc quà và duyệt trao quà.
           </p>
 
           <form onSubmit={handleLogin} className="mt-4 space-y-3">
@@ -254,7 +318,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
               type="password"
               value={pinInput}
               onChange={(e) => setPinInput(e.target.value)}
-              placeholder="Nhập PIN quản trị..."
+              placeholder="Nhập mã PIN quản trị..."
               className="w-full min-h-[44px] rounded-xl border-2 border-[#202124] bg-[#F8F9FA] px-3.5 text-sm font-semibold focus:outline-none focus:bg-white"
               autoFocus
             />
@@ -301,41 +365,49 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
               </button>
               <div>
                 <h1 className="font-display text-lg sm:text-xl font-bold tracking-tight">
-                  Booth Control · DevFest 2026
+                  Admin Control · DevFest 2026
                 </h1>
                 <p className="font-mono-tabular text-[10px] text-[#5F6368]">
-                  {isLocalDemoMode ? 'LOCAL DEMO STORAGE' : 'CLOUD RUN + FIRESTORE API'}
+                  {isLocalDemoMode ? 'LOCAL DEMO STORAGE' : 'LIVE BACKEND API'}
                 </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void loadOverview(pin)}
-              className="devfest-pill min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3 text-xs font-bold cursor-pointer"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-              <span>Làm mới</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="devfest-pill min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3 text-xs font-bold cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>CSV</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleResetAll}
-              className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-full border-2 border-[#202124] px-3 text-xs font-bold cursor-pointer ${
-                confirmReset ? 'bg-[#EA4335] text-white' : 'bg-white text-[#EA4335]'
-              }`}
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              <span>{confirmReset ? 'Bấm lần nữa để xóa' : 'Reset'}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => void loadOverview(token, false)}
+                className="devfest-pill min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3 text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Làm mới</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="devfest-pill min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3 text-xs font-bold cursor-pointer"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleResetAll}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-full border-2 border-[#202124] px-3 text-xs font-bold cursor-pointer ${
+                  confirmReset ? 'bg-[#EA4335] text-white' : 'bg-white text-[#EA4335]'
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{confirmReset ? 'Bấm lần nữa để xóa' : 'Reset'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="devfest-pill min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-3 text-xs font-bold cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Đăng xuất</span>
+              </button>
             </div>
           </div>
         </header>
@@ -346,96 +418,75 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
           </div>
         )}
 
-        {/* Mode Switch & Settings */}
+        {/* Game Lock / Open Switch & Prize Threshold */}
         <section className="devfest-card rounded-3xl p-4 sm:p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div>
               <p className="font-mono-tabular text-[10px] font-bold uppercase tracking-wider text-[#4285F4]">
-                Chế độ sự kiện hiện tại
+                Trạng thái Game toàn hệ thống
               </p>
-              <h2 className="font-display text-base font-bold">
-                {modeDraft === 'BOOTH'
-                  ? '13h30 – 15h00: BOOTH (Giới hạn lượt · Nhận quà)'
-                  : 'Sau 15h00: FREE PLAY (Mở khóa tự do · Không quà)'}
+              <h2 className="font-display text-base sm:text-lg font-bold">
+                {statusDraft === 'OPEN'
+                  ? 'Đang MỞ GAME — Người chơi tự do thi đấu & đua Top 10'
+                  : 'Đang KHÓA GAME — Tạm dừng toàn bộ để nghe diễn giả'}
               </h2>
+              <p className="mt-0.5 text-xs text-[#5F6368]">
+                Khi bấm Khóa game, mọi ván đang chơi dở sẽ dừng ngay lập tức và tự động lưu điểm hiện tại.
+              </p>
             </div>
 
-            <div className="inline-flex rounded-full border-2 border-[#202124] bg-[#F1F3F4] p-1 self-start">
+            <div className="inline-flex rounded-full border-2 border-[#202124] bg-[#F1F3F4] p-1 self-start shrink-0">
               <button
                 type="button"
                 disabled={savingConfig}
-                onClick={() => void handleToggleMode('BOOTH')}
-                className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3.5 text-xs font-bold cursor-pointer transition-colors ${
-                  modeDraft === 'BOOTH' ? 'bg-[#4285F4] text-white' : 'text-[#5F6368]'
+                onClick={() => void handleToggleStatus('OPEN')}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-4 text-xs font-bold cursor-pointer transition-colors ${
+                  statusDraft === 'OPEN' ? 'bg-[#34A853] text-white' : 'text-[#5F6368]'
                 }`}
               >
-                <Lock className="h-3.5 w-3.5" />
-                <span>BOOTH (3 lượt)</span>
+                <Unlock className="h-3.5 w-3.5" />
+                <span>Mở game</span>
               </button>
               <button
                 type="button"
                 disabled={savingConfig}
-                onClick={() => void handleToggleMode('FREE_PLAY')}
-                className={`min-h-[36px] inline-flex items-center gap-1.5 rounded-full px-3.5 text-xs font-bold cursor-pointer transition-colors ${
-                  modeDraft === 'FREE_PLAY' ? 'bg-[#34A853] text-white' : 'text-[#5F6368]'
+                onClick={() => void handleToggleStatus('LOCKED')}
+                className={`min-h-[38px] inline-flex items-center gap-1.5 rounded-full px-4 text-xs font-bold cursor-pointer transition-colors ${
+                  statusDraft === 'LOCKED' ? 'bg-[#EA4335] text-white' : 'text-[#5F6368]'
                 }`}
               >
-                <Unlock className="h-3.5 w-3.5" />
-                <span>FREE PLAY (Mở tự do)</span>
+                <Lock className="h-3.5 w-3.5" />
+                <span>Khóa game</span>
               </button>
             </div>
           </div>
 
           <form
-            onSubmit={handleSaveSettings}
-            className="grid grid-cols-1 sm:grid-cols-4 gap-3 border-t-2 border-[#E8EAED] pt-3.5 items-end"
+            onSubmit={handleSavePrizeMin}
+            className="flex flex-col sm:flex-row sm:items-end gap-3 border-t-2 border-[#E8EAED] pt-3.5"
           >
-            <label className="block">
+            <label className="block flex-1 max-w-xs">
               <span className="font-mono-tabular text-[10px] font-bold uppercase text-[#5F6368]">
-                Số lượt Booth / máy
-              </span>
-              <input
-                type="number"
-                min={1}
-                max={20}
-                value={maxAttemptsDraft}
-                onChange={(e) => setMaxAttemptsDraft(Number(e.target.value) || 3)}
-                className="mt-1 w-full min-h-[40px] rounded-xl border-2 border-[#202124] bg-[#F8F9FA] px-3 text-sm font-bold"
-              />
-            </label>
-
-            <label className="block">
-              <span className="font-mono-tabular text-[10px] font-bold uppercase text-[#5F6368]">
-                Mốc điểm quà (0 = tùy chọn)
+                Mốc điểm nhận quà (0 = tắt nhận quà)
               </span>
               <input
                 type="number"
                 min={0}
                 value={prizeMinDraft}
-                onChange={(e) => setPrizeMinDraft(Math.max(0, Number(e.target.value) || 0))}
+                onChange={(e) => {
+                  dirtyPrizeMinRef.current = true;
+                  setPrizeMinDraft(Math.max(0, Number(e.target.value) || 0));
+                }}
                 className="mt-1 w-full min-h-[40px] rounded-xl border-2 border-[#202124] bg-[#F8F9FA] px-3 text-sm font-bold"
-              />
-            </label>
-
-            <label className="block">
-              <span className="font-mono-tabular text-[10px] font-bold uppercase text-[#5F6368]">
-                Mã vào Free Play (trống = mở)
-              </span>
-              <input
-                type="text"
-                value={freePlayCodeDraft}
-                onChange={(e) => setFreePlayCodeDraft(e.target.value)}
-                placeholder="VD: DEVFEST26"
-                className="mt-1 w-full min-h-[40px] rounded-xl border-2 border-[#202124] bg-[#F8F9FA] px-3 text-sm font-bold uppercase"
               />
             </label>
 
             <button
               type="submit"
               disabled={savingConfig}
-              className="devfest-btn-blue min-h-[40px] rounded-xl px-4 text-xs font-bold cursor-pointer"
+              className="devfest-btn-blue min-h-[40px] rounded-xl px-5 text-xs font-bold cursor-pointer"
             >
-              Lưu cấu hình
+              Lưu mốc điểm
             </button>
           </form>
         </section>
@@ -448,21 +499,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
               <p className="font-display text-2xl font-bold">{overview.stats.totalDevices}</p>
             </div>
             <div className="devfest-card rounded-2xl p-3">
+              <p className="font-mono-tabular text-[10px] text-[#D97706]">CHỜ DUYỆT QUÀ</p>
+              <p className="font-display text-2xl font-bold text-[#D97706]">
+                {overview.stats.eligibleUnclaimedCount}
+              </p>
+            </div>
+            <div className="devfest-card rounded-2xl p-3">
               <p className="font-mono-tabular text-[10px] text-[#34A853]">ĐÃ PHÁT QUÀ</p>
               <p className="font-display text-2xl font-bold text-[#34A853]">
                 {overview.stats.claimedCount}
               </p>
             </div>
             <div className="devfest-card rounded-2xl p-3">
-              <p className="font-mono-tabular text-[10px] text-[#FBBC04]">NGHI TRÙNG MÁY</p>
-              <p className="font-display text-2xl font-bold text-[#D97706]">
-                {overview.stats.duplicateFpCount}
-              </p>
-            </div>
-            <div className="devfest-card rounded-2xl p-3">
-              <p className="font-mono-tabular text-[10px] text-[#EA4335]">CỜ BẤT THƯỜNG</p>
+              <p className="font-mono-tabular text-[10px] text-[#EA4335]">NGHI VẤN</p>
               <p className="font-display text-2xl font-bold text-[#EA4335]">
-                {overview.stats.flaggedCount}
+                {overview.stats.duplicateFpCount + overview.stats.flaggedCount}
               </p>
             </div>
           </div>
@@ -486,7 +537,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
               {(
                 [
                   { id: 'ALL', label: 'Tất cả' },
-                  { id: 'UNCLAIMED', label: 'Chưa phát' },
+                  { id: 'ELIGIBLE', label: 'Chờ duyệt quà' },
                   { id: 'CLAIMED', label: 'Đã phát' },
                   { id: 'SUSPECT', label: 'Nghi vấn' },
                 ] as { id: FilterTab; label: string }[]
@@ -512,7 +563,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
           ) : (
             <div className="space-y-2">
               {filteredDevices.map((dev) => {
-                const maxAllowed = (overview?.config.maxAttempts ?? 3) + dev.bonusAttempts;
+                const eligible = overview ? isDevicePrizeEligible(dev, overview.config) : false;
                 return (
                   <div
                     key={dev.deviceId}
@@ -520,8 +571,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
                       dev.claimed
                         ? 'border-[#34A853] bg-[#34A853]/8'
                         : dev.flagged || dev.duplicateFp
-                          ? 'border-[#FBBC04] bg-[#FBBC04]/10'
-                          : 'border-[#202124] bg-[#F8F9FA]'
+                          ? 'border-[#EA4335] bg-[#EA4335]/8'
+                          : eligible
+                            ? 'border-[#FBBC04] bg-[#FBBC04]/12'
+                            : 'border-[#202124] bg-[#F8F9FA]'
                     }`}
                   >
                     <div className="min-w-0 space-y-1">
@@ -532,6 +585,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
                         <span className="font-display text-sm font-bold truncate">
                           {dev.nickname}
                         </span>
+                        {eligible && !dev.claimed && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#FBBC04] px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-[#202124]">
+                            <Award className="h-3 w-3" />
+                            Đủ mốc quà
+                          </span>
+                        )}
+                        {dev.claimed && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-[#34A853] px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-white">
+                            <CheckCircle2 className="h-3 w-3" />
+                            Đã phát quà
+                          </span>
+                        )}
                         {dev.duplicateFp && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-[#FBBC04] px-2 py-0.5 font-mono-tabular text-[10px] font-bold text-[#202124]">
                             <ShieldAlert className="h-3 w-3" />
@@ -545,23 +610,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
                         )}
                       </div>
                       <p className="font-mono-tabular text-xs text-[#5F6368]">
-                        Best (Quà): <strong className="text-[#202124]">{dev.bestScore} pts</strong> ({dev.bestFloor}F · {dev.bestAltitudeMeters}m)
-                        {(dev.leaderboardScore ?? 0) > dev.bestScore && (
-                          <> · Rank: <strong className="text-[#1A73E8]">{dev.leaderboardScore} pts</strong></>
-                        )} · Lượt: {dev.attemptsUsed}/{maxAllowed}
+                        Cao nhất: <strong className="text-[#202124]">{dev.bestScore} pts</strong> ({dev.bestFloor}F · {dev.bestAltitudeMeters}m) · Số ván: {dev.runsPlayed}
                       </p>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => void handleGrantAttempt(dev)}
-                        className="devfest-pill min-h-[36px] inline-flex items-center gap-1 rounded-full px-3 text-xs font-bold cursor-pointer"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                        <span>+1 lượt</span>
-                      </button>
-
                       <button
                         type="button"
                         onClick={() => void handleMarkClaimed(dev, !dev.claimed)}

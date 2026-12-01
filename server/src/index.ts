@@ -1,32 +1,117 @@
 import cors from 'cors';
 import express, { NextFunction, Request, Response } from 'express';
 import crypto from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   DeviceRecord,
   EventConfig,
-  EventMode,
   RunRecord,
   RunTelemetry,
   buildLeaderboard,
   generateClaimCode,
   getAltitudeAtFloor,
   getBestLandmarkId,
-  getDeviceRankFloor,
-  getDeviceRankScore,
+  isDevicePrizeEligible,
   toPublicConfig,
   validateRunTelemetry,
 } from './rules.js';
 import { BoothStore, FirestoreStore, MemoryStore } from './store.js';
 
+function loadLocalEnvFile(): void {
+  const candidates = [
+    path.resolve(process.cwd(), '.env'),
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.env'),
+  ];
+  for (const envPath of candidates) {
+    if (!fs.existsSync(envPath)) continue;
+    try {
+      const content = fs.readFileSync(envPath, 'utf8');
+      for (const rawLine of content.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        const eqIdx = line.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const key = line.slice(0, eqIdx).trim();
+        let val = line.slice(eqIdx + 1).trim();
+        if (
+          (val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        if (process.env[key] === undefined) {
+          process.env[key] = val;
+        }
+      }
+      break;
+    } catch {
+      // ignore malformed env file
+    }
+  }
+}
+
+loadLocalEnvFile();
+
+function safeStringEquals(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+const ADMIN_TOKEN_TTL_SEC = 28800;
+
+function signAdminToken(secret: string, ttlSec = ADMIN_TOKEN_TTL_SEC): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const iat = Math.floor(Date.now() / 1000);
+  const payload = Buffer.from(
+    JSON.stringify({ role: 'admin', iat, exp: iat + ttlSec })
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
+
+function verifyAdminToken(token: string, secret: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  const [header, payload, sig] = parts;
+  if (!header || !payload || !sig) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', secret)
+    .update(`${header}.${payload}`)
+    .digest('base64url');
+  if (!safeStringEquals(sig, expectedSig)) return false;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      role?: string;
+      exp?: number;
+    };
+    return (
+      parsed.role === 'admin' &&
+      typeof parsed.exp === 'number' &&
+      parsed.exp > Math.floor(Date.now() / 1000)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export interface ServerOptions {
   store?: BoothStore;
   adminPin?: string;
+  adminTokenSecret?: string;
   corsOrigin?: string;
 }
 
 export function createApp(options: ServerOptions = {}) {
-  const adminPin = options.adminPin ?? process.env.ADMIN_PIN ?? '2026';
+  const adminPin = (options.adminPin ?? process.env.ADMIN_PIN ?? '').trim();
+  const tokenSecret =
+    (options.adminTokenSecret ?? process.env.ADMIN_TOKEN_SECRET ?? '').trim() ||
+    (adminPin
+      ? crypto.createHash('sha256').update(`tower3d-admin-token:${adminPin}`).digest('hex')
+      : '');
   const corsOrigin = options.corsOrigin ?? process.env.CORS_ORIGIN ?? '*';
   const store: BoothStore =
     options.store ??
@@ -39,9 +124,18 @@ export function createApp(options: ServerOptions = {}) {
   app.use(express.json({ limit: '64kb' }));
 
   const requireAdmin = (req: Request, res: Response, next: NextFunction) => {
-    const pin = String(req.headers['x-admin-pin'] || '');
-    if (pin !== adminPin) {
-      res.status(401).json({ error: 'Unauthorized admin PIN', code: 'UNAUTHORIZED' });
+    if (!adminPin || !tokenSecret) {
+      res.status(503).json({
+        error: 'ADMIN_PIN is not configured on server',
+        code: 'ADMIN_PIN_NOT_CONFIGURED',
+      });
+      return;
+    }
+    const authHeader = String(req.headers.authorization || '');
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    const token = match ? match[1].trim() : '';
+    if (!token || !verifyAdminToken(token, tokenSecret)) {
+      res.status(401).json({ error: 'Unauthorized or expired admin token', code: 'UNAUTHORIZED' });
       return;
     }
     next();
@@ -66,12 +160,17 @@ export function createApp(options: ServerOptions = {}) {
 
   app.post('/api/runs/start', async (req, res) => {
     try {
-      const { deviceId, fpHash, nickname, accessCode } = req.body as {
+      const { deviceId, fpHash, nickname } = req.body as {
         deviceId?: string;
         fpHash?: string;
         nickname?: string;
-        accessCode?: string;
       };
+
+      const config = await store.getConfig();
+      if (config.status !== 'OPEN') {
+        res.status(423).json({ error: 'Game is currently locked', code: 'GAME_LOCKED' });
+        return;
+      }
 
       const cleanId = String(deviceId || '').trim().slice(0, 80);
       const cleanFp = String(fpHash || '').trim().slice(0, 64);
@@ -79,16 +178,6 @@ export function createApp(options: ServerOptions = {}) {
 
       if (!cleanId || !cleanName) {
         res.status(400).json({ error: 'deviceId and nickname are required', code: 'NICKNAME_REQUIRED' });
-        return;
-      }
-
-      const config = await store.getConfig();
-      if (
-        config.mode === 'FREE_PLAY' &&
-        config.freePlayCode.trim() &&
-        String(accessCode || '').trim().toUpperCase() !== config.freePlayCode.trim().toUpperCase()
-      ) {
-        res.status(403).json({ error: 'Invalid access code', code: 'INVALID_ACCESS_CODE' });
         return;
       }
 
@@ -109,16 +198,11 @@ export function createApp(options: ServerOptions = {}) {
           fpHash: cleanFp,
           nickname: cleanName,
           claimCode,
-          attemptsUsed: 0,
-          bonusAttempts: 0,
+          runsPlayed: 1,
           bestScore: 0,
           bestFloor: 0,
           bestAltitudeMeters: 0,
           bestLandmarkId: null,
-          leaderboardScore: 0,
-          leaderboardFloor: 0,
-          leaderboardAltitudeMeters: 0,
-          leaderboardLandmarkId: null,
           claimed: false,
           claimedAt: null,
           duplicateFp: hasDuplicateFp,
@@ -130,18 +214,9 @@ export function createApp(options: ServerOptions = {}) {
       } else {
         device.nickname = cleanName;
         if (cleanFp) device.fpHash = cleanFp;
+        device.runsPlayed = (device.runsPlayed ?? 0) + 1;
         device.duplicateFp = device.duplicateFp || hasDuplicateFp;
         device.updatedAt = now;
-      }
-
-      let effectiveMode: EventMode = config.mode;
-      if (config.mode === 'BOOTH') {
-        const allowed = config.maxAttempts + device.bonusAttempts;
-        const isOfficialBoothRun = !device.claimed && device.attemptsUsed < allowed;
-        effectiveMode = isOfficialBoothRun ? 'BOOTH' : 'FREE_PLAY';
-        if (isOfficialBoothRun) {
-          device.attemptsUsed += 1;
-        }
       }
 
       const runId = `run_${crypto.randomUUID()}`;
@@ -150,7 +225,6 @@ export function createApp(options: ServerOptions = {}) {
         deviceId: cleanId,
         fpHash: cleanFp,
         nickname: cleanName,
-        mode: effectiveMode,
         startedAt: now,
         finishedAt: null,
         telemetry: null,
@@ -162,10 +236,8 @@ export function createApp(options: ServerOptions = {}) {
 
       res.json({
         runId,
-        attemptNumber: device.attemptsUsed,
-        maxAttempts: config.maxAttempts + device.bonusAttempts,
-        mode: effectiveMode,
         device,
+        config: toPublicConfig(config),
       });
     } catch (err) {
       res.status(500).json({ error: (err as Error).message, code: 'START_RUN_ERROR' });
@@ -196,6 +268,16 @@ export function createApp(options: ServerOptions = {}) {
         return;
       }
 
+      if (run.finishedAt !== null) {
+        res.json({
+          valid: run.valid,
+          flagReason: run.flagReason,
+          device,
+          config: toPublicConfig(config),
+        });
+        return;
+      }
+
       const now = Date.now();
       const serverDurationMs = now - run.startedAt;
       const validation = validateRunTelemetry(telemetry, serverDurationMs);
@@ -208,30 +290,14 @@ export function createApp(options: ServerOptions = {}) {
       if (!validation.valid) {
         device.flagged = true;
         device.flagReason = validation.flagReason;
-      } else {
-        if (
-          run.mode === 'BOOTH' &&
-          !device.claimed &&
-          (telemetry.score > device.bestScore ||
-            (telemetry.score === device.bestScore && telemetry.floor > device.bestFloor))
-        ) {
-          device.bestScore = telemetry.score;
-          device.bestFloor = telemetry.floor;
-          device.bestAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
-          device.bestLandmarkId = getBestLandmarkId(telemetry.floor);
-        }
-
-        const curRankScore = getDeviceRankScore(device);
-        const curRankFloor = getDeviceRankFloor(device);
-        if (
-          telemetry.score > curRankScore ||
-          (telemetry.score === curRankScore && telemetry.floor > curRankFloor)
-        ) {
-          device.leaderboardScore = telemetry.score;
-          device.leaderboardFloor = telemetry.floor;
-          device.leaderboardAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
-          device.leaderboardLandmarkId = getBestLandmarkId(telemetry.floor);
-        }
+      } else if (
+        telemetry.score > device.bestScore ||
+        (telemetry.score === device.bestScore && telemetry.floor > device.bestFloor)
+      ) {
+        device.bestScore = telemetry.score;
+        device.bestFloor = telemetry.floor;
+        device.bestAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
+        device.bestLandmarkId = getBestLandmarkId(telemetry.floor);
       }
 
       device.updatedAt = now;
@@ -252,14 +318,29 @@ export function createApp(options: ServerOptions = {}) {
     try {
       const deviceId = String(req.query.deviceId || '').trim() || undefined;
       const devices = await store.listDevices();
-      res.json(buildLeaderboard(devices, deviceId));
+      res.json(buildLeaderboard(devices, deviceId, 10));
     } catch (err) {
       res.status(500).json({ error: (err as Error).message, code: 'LEADERBOARD_ERROR' });
     }
   });
 
-  app.post('/api/admin/login', requireAdmin, (_req, res) => {
-    res.json({ ok: true });
+  app.post('/api/admin/login', (req, res) => {
+    if (!adminPin || !tokenSecret) {
+      res.status(503).json({
+        error: 'ADMIN_PIN is not configured on server',
+        code: 'ADMIN_PIN_NOT_CONFIGURED',
+      });
+      return;
+    }
+    const pin = String(
+      (req.body as { pin?: string } | undefined)?.pin ?? req.headers['x-admin-pin'] ?? ''
+    );
+    if (!safeStringEquals(pin, adminPin)) {
+      res.status(401).json({ error: 'Invalid admin PIN', code: 'UNAUTHORIZED' });
+      return;
+    }
+    const token = signAdminToken(tokenSecret);
+    res.json({ ok: true, token, expiresIn: ADMIN_TOKEN_TTL_SEC });
   });
 
   app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
@@ -275,6 +356,9 @@ export function createApp(options: ServerOptions = {}) {
         runsCount,
         stats: {
           totalDevices: devices.length,
+          eligibleUnclaimedCount: devices.filter(
+            (d) => isDevicePrizeEligible(d, config) && !d.claimed
+          ).length,
           claimedCount: devices.filter((d) => d.claimed).length,
           duplicateFpCount: devices.filter((d) => d.duplicateFp).length,
           flaggedCount: devices.filter((d) => d.flagged).length,
@@ -289,15 +373,12 @@ export function createApp(options: ServerOptions = {}) {
     try {
       const current = await store.getConfig();
       const body = req.body as Partial<EventConfig>;
-      const next: EventConfig = {
-        mode: body.mode === 'FREE_PLAY' ? 'FREE_PLAY' : body.mode === 'BOOTH' ? 'BOOTH' : current.mode,
-        maxAttempts: Math.max(1, Math.min(20, Number(body.maxAttempts ?? current.maxAttempts) || 3)),
-        prizeMinScore: Math.max(0, Number(body.prizeMinScore ?? current.prizeMinScore) || 0),
-        freePlayCode:
-          typeof body.freePlayCode === 'string'
-            ? body.freePlayCode.trim().slice(0, 24)
-            : current.freePlayCode,
-      };
+      const next: EventConfig = toPublicConfig({
+        status:
+          body.status === 'LOCKED' ? 'LOCKED' : body.status === 'OPEN' ? 'OPEN' : current.status,
+        prizeMinScore:
+          body.prizeMinScore !== undefined ? body.prizeMinScore : current.prizeMinScore,
+      });
       await store.setConfig(next);
       res.json(next);
     } catch (err) {
@@ -320,22 +401,6 @@ export function createApp(options: ServerOptions = {}) {
       res.json(device);
     } catch (err) {
       res.status(500).json({ error: (err as Error).message, code: 'CLAIM_ERROR' });
-    }
-  });
-
-  app.post('/api/admin/devices/:deviceId/grant-attempt', requireAdmin, async (req, res) => {
-    try {
-      const device = await store.getDevice(req.params.deviceId);
-      if (!device) {
-        res.status(404).json({ error: 'Device not found', code: 'NOT_FOUND' });
-        return;
-      }
-      device.bonusAttempts += 1;
-      device.updatedAt = Date.now();
-      await store.saveDevice(device);
-      res.json(device);
-    } catch (err) {
-      res.status(500).json({ error: (err as Error).message, code: 'GRANT_ERROR' });
     }
   });
 

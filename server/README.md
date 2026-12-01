@@ -1,8 +1,25 @@
-# Tower 3D — Booth Verification API (Cloud Run + Firestore)
+# Tower 3D — Reference API Server
 
-API server kiểm soát giới hạn lượt theo thiết bị (`BOOTH` mode) và chế độ chơi tự do sau 15h (`FREE_PLAY` mode), đồng thời xác thực telemetry ván chơi và cấp mã đổi quà `DF-XXXX`.
+Reference API server cho DevFest Tower 3D, hỗ trợ:
+- Bật/tắt **`OPEN` / `LOCKED`** toàn sự kiện bởi Admin (tự động lưu điểm khi khóa giữa chừng).
+- Bảng xếp hạng **Top 10** thời gian thực (`/api/leaderboard`).
+- Mốc điểm nhận quà **`prizeMinScore`**, xác thực thiết bị (`deviceId` + `fpHash`), chống gian lận telemetry và mã đổi quà `DF-XXXX` (1 lần/thiết bị).
 
-## Chạy thử local (không cần tài khoản GCP)
+> Tài liệu bàn giao đầy đủ để team Backend triển khai trên AWS xem tại [`../AWS_BACKEND_HANDOFF.md`](../AWS_BACKEND_HANDOFF.md).
+
+## Cấu hình biến môi trường
+
+Copy `.env.example` thành `.env` (file `.env` đã nằm trong `.gitignore`, không push lên Git):
+
+```env
+PORT=8080
+ADMIN_PIN=CHANGE_ME
+# ADMIN_TOKEN_SECRET=CHANGE_ME_RANDOM_HEX
+CORS_ORIGIN=*
+USE_FIRESTORE=false
+```
+
+## Chạy thử local & chạy test
 
 ```bash
 cd server
@@ -10,24 +27,13 @@ npm install
 npm run dev
 ```
 
-Mặc định server chạy ở `http://localhost:8080` dùng `MemoryStore` và `ADMIN_PIN=2026`.
-Ở thư mục gốc frontend, đặt `VITE_API_URL=http://localhost:8080` trong `.env.local` để kết nối frontend với server (nếu bỏ trống `VITE_API_URL`, frontend tự chạy bằng Local Demo mode trên `localStorage`).
-
-## Deploy lên Google Cloud Run + Firestore
-
-1. Bật **Firestore (Native mode)** và **Cloud Run** trong Google Cloud Project.
-2. Deploy trực tiếp từ thư mục `server/`:
+Chạy kiểm tra TypeScript, build và test tích hợp API:
 
 ```bash
-gcloud run deploy tower-3d-booth-api \
-  --source . \
-  --region asia-southeast1 \
-  --allow-unauthenticated \
-  --set-env-vars "USE_FIRESTORE=true,ADMIN_PIN=THAY_PIN_BI_MAT_CUA_BAN,CORS_ORIGIN=https://your-frontend-domain"
+cd server
+npm run lint
+npm run build
+npm test
 ```
 
-3. Lấy URL Cloud Run vừa tạo và đặt vào `.env.production` của frontend:
-
-```env
-VITE_API_URL=https://tower-3d-booth-api-xxxxx-as.a.run.app
-```
+Ở thư mục gốc frontend, đặt `VITE_API_URL=http://localhost:8080` trong `.env.development.local` để kết nối frontend với server local (nếu bỏ trống `VITE_API_URL`, frontend chạy Local Demo mode trên `localStorage` và đọc PIN từ `VITE_LOCAL_ADMIN_PIN` trong `.env.development.local`).

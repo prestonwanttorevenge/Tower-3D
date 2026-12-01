@@ -3,7 +3,6 @@ import {
   DEFAULT_EVENT_CONFIG,
   DeviceRecord,
   EventConfig,
-  EventMode,
   FinishRunResponse,
   LeaderboardResponse,
   RunRecord,
@@ -12,8 +11,7 @@ import {
   StartRunResponse,
   buildLeaderboard,
   generateClaimCode,
-  getDeviceRankFloor,
-  getDeviceRankScore,
+  isDevicePrizeEligible,
   toPublicConfig,
   validateRunTelemetry,
 } from './boothRules';
@@ -25,14 +23,53 @@ const API_BASE = ((import.meta as unknown as { env?: Record<string, string> }).e
 );
 
 export const isLocalDemoMode = !API_BASE;
-export const DEMO_ADMIN_PIN = '2026';
 
-const DEMO_DB_KEY = 'stacklab_booth_demo_db_v1';
+const DEMO_DB_KEY = 'stacklab_booth_demo_db_v2';
 
 interface DemoDb {
   config: EventConfig;
   devices: Record<string, DeviceRecord>;
   runs: Record<string, RunRecord>;
+}
+
+const LOCAL_DEMO_TOKEN = 'local-demo-admin-token';
+
+export interface AdminLoginResponse {
+  ok: boolean;
+  token: string;
+  expiresIn?: number;
+}
+
+function getLocalDemoAdminPin(): string {
+  return ((import.meta as unknown as { env?: Record<string, string> }).env?.VITE_LOCAL_ADMIN_PIN || '').trim();
+}
+
+function assertLocalAdminPin(pin: string): void {
+  const expected = getLocalDemoAdminPin();
+  if (!expected) {
+    throw new BoothApiError(
+      'Chưa cấu hình VITE_LOCAL_ADMIN_PIN trong môi trường dev.',
+      'ADMIN_PIN_NOT_CONFIGURED',
+      503
+    );
+  }
+  if (pin !== expected) {
+    throw new BoothApiError('Sai mã PIN quản trị.', 'UNAUTHORIZED', 401);
+  }
+}
+
+function assertLocalAdminToken(token: string): void {
+  const expected = getLocalDemoAdminPin();
+  if (!expected) {
+    throw new BoothApiError(
+      'Chưa cấu hình VITE_LOCAL_ADMIN_PIN trong môi trường dev.',
+      'ADMIN_PIN_NOT_CONFIGURED',
+      503
+    );
+  }
+  if (token !== LOCAL_DEMO_TOKEN) {
+    throw new BoothApiError('Phiên quản trị đã hết hạn, vui lòng đăng nhập lại.', 'UNAUTHORIZED', 401);
+  }
 }
 
 function readDemoDb(): DemoDb {
@@ -41,7 +78,7 @@ function readDemoDb(): DemoDb {
     if (raw) {
       const parsed = JSON.parse(raw) as DemoDb;
       return {
-        config: { ...DEFAULT_EVENT_CONFIG, ...parsed.config },
+        config: toPublicConfig({ ...DEFAULT_EVENT_CONFIG, ...parsed.config }),
         devices: parsed.devices || {},
         runs: parsed.runs || {},
       };
@@ -124,37 +161,32 @@ export const boothApi = {
     };
   },
 
-  async startRun(
-    deviceId: string,
-    fpHash: string,
-    nickname: string,
-    accessCode?: string
-  ): Promise<StartRunResponse> {
+  async startRun(deviceId: string, fpHash: string, nickname: string): Promise<StartRunResponse> {
     if (!isLocalDemoMode) {
       return httpJson<StartRunResponse>('/api/runs/start', {
         method: 'POST',
-        body: JSON.stringify({ deviceId, fpHash, nickname, accessCode }),
+        body: JSON.stringify({ deviceId, fpHash, nickname }),
       });
     }
 
     const db = readDemoDb();
+    if (db.config.status !== 'OPEN') {
+      throw new BoothApiError(
+        'Game đang tạm khóa — mời bạn lắng nghe diễn giả!',
+        'GAME_LOCKED',
+        423
+      );
+    }
+
     const cleanName = nickname.trim().slice(0, 28);
     if (!cleanName) {
       throw new BoothApiError('Vui lòng nhập tên trước khi chơi.', 'NICKNAME_REQUIRED', 400);
     }
 
-    if (
-      db.config.mode === 'FREE_PLAY' &&
-      db.config.freePlayCode.trim() &&
-      (accessCode || '').trim().toUpperCase() !== db.config.freePlayCode.trim().toUpperCase()
-    ) {
-      throw new BoothApiError('Mã vào chơi không đúng.', 'INVALID_ACCESS_CODE', 403);
-    }
-
     const now = Date.now();
     let device = db.devices[deviceId];
-    const hasDuplicateFp = Object.values(db.devices).some(
-      (d) => d.deviceId !== deviceId && d.fpHash === fpHash
+    const hasDuplicateFp = Boolean(
+      fpHash && Object.values(db.devices).some((d) => d.deviceId !== deviceId && d.fpHash === fpHash)
     );
 
     if (!device) {
@@ -163,16 +195,11 @@ export const boothApi = {
         fpHash,
         nickname: cleanName,
         claimCode: uniqueClaimCode(db.devices),
-        attemptsUsed: 0,
-        bonusAttempts: 0,
+        runsPlayed: 1,
         bestScore: 0,
         bestFloor: 0,
         bestAltitudeMeters: 0,
         bestLandmarkId: null,
-        leaderboardScore: 0,
-        leaderboardFloor: 0,
-        leaderboardAltitudeMeters: 0,
-        leaderboardLandmarkId: null,
         claimed: false,
         claimedAt: null,
         duplicateFp: hasDuplicateFp,
@@ -183,19 +210,10 @@ export const boothApi = {
       };
     } else {
       device.nickname = cleanName;
-      device.fpHash = fpHash;
+      if (fpHash) device.fpHash = fpHash;
+      device.runsPlayed = (device.runsPlayed ?? 0) + 1;
       device.duplicateFp = device.duplicateFp || hasDuplicateFp;
       device.updatedAt = now;
-    }
-
-    let effectiveMode: EventMode = db.config.mode;
-    if (db.config.mode === 'BOOTH') {
-      const allowed = db.config.maxAttempts + device.bonusAttempts;
-      const isOfficialBoothRun = !device.claimed && device.attemptsUsed < allowed;
-      effectiveMode = isOfficialBoothRun ? 'BOOTH' : 'FREE_PLAY';
-      if (isOfficialBoothRun) {
-        device.attemptsUsed += 1;
-      }
     }
 
     const runId = `run_${now.toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
@@ -205,7 +223,6 @@ export const boothApi = {
       deviceId,
       fpHash,
       nickname: cleanName,
-      mode: effectiveMode,
       startedAt: now,
       finishedAt: null,
       telemetry: null,
@@ -216,10 +233,8 @@ export const boothApi = {
 
     return {
       runId,
-      attemptNumber: device.attemptsUsed,
-      maxAttempts: db.config.maxAttempts + device.bonusAttempts,
-      mode: effectiveMode,
       device,
+      config: toPublicConfig(db.config),
     };
   },
 
@@ -242,6 +257,15 @@ export const boothApi = {
       throw new BoothApiError('Không tìm thấy phiên chơi.', 'RUN_NOT_FOUND', 404);
     }
 
+    if (run.finishedAt !== null) {
+      return {
+        valid: run.valid,
+        flagReason: run.flagReason,
+        device,
+        config: toPublicConfig(db.config),
+      };
+    }
+
     const now = Date.now();
     const serverDurationMs = now - run.startedAt;
     const validation = validateRunTelemetry(telemetry, serverDurationMs);
@@ -254,30 +278,14 @@ export const boothApi = {
     if (!validation.valid) {
       device.flagged = true;
       device.flagReason = validation.flagReason;
-    } else {
-      if (
-        run.mode === 'BOOTH' &&
-        !device.claimed &&
-        (telemetry.score > device.bestScore ||
-          (telemetry.score === device.bestScore && telemetry.floor > device.bestFloor))
-      ) {
-        device.bestScore = telemetry.score;
-        device.bestFloor = telemetry.floor;
-        device.bestAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
-        device.bestLandmarkId = getBestLandmarkId(telemetry.floor);
-      }
-
-      const curRankScore = getDeviceRankScore(device);
-      const curRankFloor = getDeviceRankFloor(device);
-      if (
-        telemetry.score > curRankScore ||
-        (telemetry.score === curRankScore && telemetry.floor > curRankFloor)
-      ) {
-        device.leaderboardScore = telemetry.score;
-        device.leaderboardFloor = telemetry.floor;
-        device.leaderboardAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
-        device.leaderboardLandmarkId = getBestLandmarkId(telemetry.floor);
-      }
+    } else if (
+      telemetry.score > device.bestScore ||
+      (telemetry.score === device.bestScore && telemetry.floor > device.bestFloor)
+    ) {
+      device.bestScore = telemetry.score;
+      device.bestFloor = telemetry.floor;
+      device.bestAltitudeMeters = getAltitudeAtFloor(telemetry.floor);
+      device.bestLandmarkId = getBestLandmarkId(telemetry.floor);
     }
 
     device.updatedAt = now;
@@ -299,31 +307,35 @@ export const boothApi = {
       return httpJson<LeaderboardResponse>(`/api/leaderboard${q}`);
     }
     const db = readDemoDb();
-    return buildLeaderboard(Object.values(db.devices), deviceId);
+    return buildLeaderboard(Object.values(db.devices), deviceId, 10);
   },
 
-  async adminLogin(pin: string): Promise<{ ok: boolean }> {
+  async adminLogin(pin: string): Promise<AdminLoginResponse> {
     if (!isLocalDemoMode) {
-      return httpJson<{ ok: boolean }>('/api/admin/login', {
+      const res = await httpJson<AdminLoginResponse>('/api/admin/login', {
         method: 'POST',
-        headers: { 'x-admin-pin': pin },
+        body: JSON.stringify({ pin }),
       });
+      if (!res?.token) {
+        throw new BoothApiError(
+          'Máy chủ không trả về token quản trị.',
+          'INVALID_AUTH_RESPONSE',
+          502
+        );
+      }
+      return res;
     }
-    if (pin !== DEMO_ADMIN_PIN) {
-      throw new BoothApiError('Sai mã PIN quản trị.', 'UNAUTHORIZED', 401);
-    }
-    return { ok: true };
+    assertLocalAdminPin(pin);
+    return { ok: true, token: LOCAL_DEMO_TOKEN, expiresIn: 28800 };
   },
 
-  async adminGetOverview(pin: string): Promise<AdminOverviewResponse> {
+  async adminGetOverview(token: string): Promise<AdminOverviewResponse> {
     if (!isLocalDemoMode) {
       return httpJson<AdminOverviewResponse>('/api/admin/overview', {
-        headers: { 'x-admin-pin': pin },
+        headers: { Authorization: `Bearer ${token}` },
       });
     }
-    if (pin !== DEMO_ADMIN_PIN) {
-      throw new BoothApiError('Sai mã PIN quản trị.', 'UNAUTHORIZED', 401);
-    }
+    assertLocalAdminToken(token);
     const db = readDemoDb();
     const devices = Object.values(db.devices).sort((a, b) => b.bestScore - a.bestScore);
     return {
@@ -332,6 +344,9 @@ export const boothApi = {
       runsCount: Object.keys(db.runs).length,
       stats: {
         totalDevices: devices.length,
+        eligibleUnclaimedCount: devices.filter(
+          (d) => isDevicePrizeEligible(d, db.config) && !d.claimed
+        ).length,
         claimedCount: devices.filter((d) => d.claimed).length,
         duplicateFpCount: devices.filter((d) => d.duplicateFp).length,
         flaggedCount: devices.filter((d) => d.flagged).length,
@@ -339,39 +354,34 @@ export const boothApi = {
     };
   },
 
-  async adminUpdateConfig(pin: string, patch: Partial<EventConfig>): Promise<EventConfig> {
+  async adminUpdateConfig(token: string, patch: Partial<EventConfig>): Promise<EventConfig> {
     if (!isLocalDemoMode) {
       return httpJson<EventConfig>('/api/admin/config', {
         method: 'PATCH',
-        headers: { 'x-admin-pin': pin },
+        headers: { Authorization: `Bearer ${token}` },
         body: JSON.stringify(patch),
       });
     }
-    if (pin !== DEMO_ADMIN_PIN) {
-      throw new BoothApiError('Sai mã PIN quản trị.', 'UNAUTHORIZED', 401);
-    }
+    assertLocalAdminToken(token);
     const db = readDemoDb();
-    db.config = {
-      ...db.config,
-      ...patch,
-      maxAttempts: Math.max(1, Math.min(20, Number(patch.maxAttempts ?? db.config.maxAttempts) || 3)),
-      prizeMinScore: Math.max(0, Number(patch.prizeMinScore ?? db.config.prizeMinScore) || 0),
-    };
+    db.config = toPublicConfig({
+      status: patch.status === 'LOCKED' || patch.status === 'OPEN' ? patch.status : db.config.status,
+      prizeMinScore:
+        patch.prizeMinScore !== undefined ? patch.prizeMinScore : db.config.prizeMinScore,
+    });
     writeDemoDb(db);
     return db.config;
   },
 
-  async adminMarkClaimed(pin: string, deviceId: string, claimed: boolean): Promise<DeviceRecord> {
+  async adminMarkClaimed(token: string, deviceId: string, claimed: boolean): Promise<DeviceRecord> {
     if (!isLocalDemoMode) {
       return httpJson<DeviceRecord>(`/api/admin/devices/${encodeURIComponent(deviceId)}/claim`, {
         method: 'POST',
-        headers: { 'x-admin-pin': pin },
+        headers: { Authorization: `Bearer ${token}` },
         body: JSON.stringify({ claimed }),
       });
     }
-    if (pin !== DEMO_ADMIN_PIN) {
-      throw new BoothApiError('Sai mã PIN quản trị.', 'UNAUTHORIZED', 401);
-    }
+    assertLocalAdminToken(token);
     const db = readDemoDb();
     const device = db.devices[deviceId];
     if (!device) {
@@ -385,41 +395,14 @@ export const boothApi = {
     return device;
   },
 
-  async adminGrantExtraAttempt(pin: string, deviceId: string): Promise<DeviceRecord> {
-    if (!isLocalDemoMode) {
-      return httpJson<DeviceRecord>(
-        `/api/admin/devices/${encodeURIComponent(deviceId)}/grant-attempt`,
-        {
-          method: 'POST',
-          headers: { 'x-admin-pin': pin },
-        }
-      );
-    }
-    if (pin !== DEMO_ADMIN_PIN) {
-      throw new BoothApiError('Sai mã PIN quản trị.', 'UNAUTHORIZED', 401);
-    }
-    const db = readDemoDb();
-    const device = db.devices[deviceId];
-    if (!device) {
-      throw new BoothApiError('Không tìm thấy thiết bị.', 'NOT_FOUND', 404);
-    }
-    device.bonusAttempts += 1;
-    device.updatedAt = Date.now();
-    db.devices[deviceId] = device;
-    writeDemoDb(db);
-    return device;
-  },
-
-  async adminResetAll(pin: string): Promise<{ ok: boolean }> {
+  async adminResetAll(token: string): Promise<{ ok: boolean }> {
     if (!isLocalDemoMode) {
       return httpJson<{ ok: boolean }>('/api/admin/reset', {
         method: 'POST',
-        headers: { 'x-admin-pin': pin },
+        headers: { Authorization: `Bearer ${token}` },
       });
     }
-    if (pin !== DEMO_ADMIN_PIN) {
-      throw new BoothApiError('Sai mã PIN quản trị.', 'UNAUTHORIZED', 401);
-    }
+    assertLocalAdminToken(token);
     const db = readDemoDb();
     writeDemoDb({
       config: db.config,

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Clock, Award, AlertTriangle } from 'lucide-react';
-import { DeviceRecord, PublicEventConfig } from '../services/boothRules';
+import { DeviceRecord, PublicEventConfig, isDevicePrizeEligible } from '../services/boothRules';
 import { Language } from '../types/game';
 import { formatAltitude } from '../data/landmarks';
 
@@ -26,8 +26,7 @@ export const ClaimTicketCard: React.FC<ClaimTicketCardProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  const totalAllowed = config.maxAttempts + device.bonusAttempts;
-  const reachedMinScore = config.prizeMinScore > 0 && device.bestScore >= config.prizeMinScore;
+  const isEligible = isDevicePrizeEligible(device, config);
 
   return (
     <div
@@ -46,11 +45,11 @@ export const ClaimTicketCard: React.FC<ClaimTicketCardProps> = ({
           className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono-tabular text-[10px] font-bold ${
             device.claimed
               ? 'bg-[#34A853] text-white'
-              : reachedMinScore
+              : isEligible
                 ? 'bg-[#FBBC04] text-[#202124]'
                 : isIncognito
                   ? 'bg-[#1B2232] text-[#8AB4F8]'
-                  : 'bg-white text-[#1A73E8] border border-[#202124]'
+                  : 'bg-white text-[#5F6368] border border-[#202124]'
           }`}
         >
           {device.claimed ? (
@@ -58,17 +57,15 @@ export const ClaimTicketCard: React.FC<ClaimTicketCardProps> = ({
               <CheckCircle2 className="h-3 w-3" />
               <span>{language === 'vi' ? 'Đã nhận quà' : 'Claimed'}</span>
             </>
-          ) : reachedMinScore ? (
+          ) : isEligible ? (
             <>
               <Award className="h-3 w-3" />
-              <span>{language === 'vi' ? 'Đủ mốc quà' : 'Prize ready'}</span>
+              <span>{language === 'vi' ? 'Chờ Admin duyệt' : 'Pending BTC Approval'}</span>
             </>
           ) : (
             <>
               <Clock className="h-3 w-3" />
-              <span>
-                {device.attemptsUsed}/{totalAllowed} {language === 'vi' ? 'lượt' : 'runs'}
-              </span>
+              <span>{language === 'vi' ? 'Chưa đủ mốc' : 'Below goal'}</span>
             </>
           )}
         </span>
@@ -76,23 +73,24 @@ export const ClaimTicketCard: React.FC<ClaimTicketCardProps> = ({
 
       <div className="mt-2.5 flex items-end justify-between gap-3">
         <div className="min-w-0">
-          <p className="font-mono-tabular text-[10px] uppercase opacity-65">
-            {language === 'vi' ? 'Mã đổi quà' : 'Claim Code'} · {device.nickname}
+          <p className="font-mono-tabular text-[10px] uppercase opacity-65 truncate">
+            {language === 'vi' ? 'Mã nhận quà' : 'Claim Code'} · {device.nickname}
           </p>
           <div className="mt-0.5 font-mono-tabular text-2xl font-bold tracking-wider text-[#1A73E8] dark:text-[#8AB4F8]">
             {device.claimCode}
           </div>
+          {config.prizeMinScore > 0 && (
+            <p className="mt-1 font-mono-tabular text-[10px] font-semibold opacity-70">
+              {language === 'vi'
+                ? `Mốc quà: ${config.prizeMinScore} pts`
+                : `Gift goal: ${config.prizeMinScore} pts`}
+            </p>
+          )}
         </div>
 
         <div className="text-right shrink-0">
           <p className="font-mono-tabular text-[10px] uppercase opacity-65">
-            {device.attemptsUsed >= totalAllowed && !device.claimed
-              ? language === 'vi'
-                ? 'Điểm quà (3 lượt đầu)'
-                : 'Prize Best (3 runs)'
-              : language === 'vi'
-                ? 'Cao nhất'
-                : 'Best'}
+            {language === 'vi' ? 'Điểm cao nhất' : 'Best Score'}
           </p>
           <p className="font-display text-2xl font-bold leading-none tabular-nums">
             {device.bestScore}

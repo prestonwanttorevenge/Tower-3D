@@ -4,6 +4,7 @@ import {
   DeviceRecord,
   EventConfig,
   RunRecord,
+  toPublicConfig,
 } from './rules.js';
 
 export interface BoothStore {
@@ -30,7 +31,7 @@ export class MemoryStore implements BoothStore {
   }
 
   async setConfig(config: EventConfig): Promise<void> {
-    this.config = { ...config };
+    this.config = toPublicConfig(config);
   }
 
   async getDevice(deviceId: string): Promise<DeviceRecord | null> {
@@ -93,11 +94,14 @@ export class FirestoreStore implements BoothStore {
       await this.db.doc(this.configDocPath).set(DEFAULT_EVENT_CONFIG);
       return { ...DEFAULT_EVENT_CONFIG };
     }
-    return { ...DEFAULT_EVENT_CONFIG, ...(snap.data() as Partial<EventConfig>) };
+    return toPublicConfig({
+      ...DEFAULT_EVENT_CONFIG,
+      ...(snap.data() as Partial<EventConfig>),
+    });
   }
 
   async setConfig(config: EventConfig): Promise<void> {
-    await this.db.doc(this.configDocPath).set(config, { merge: true });
+    await this.db.doc(this.configDocPath).set(toPublicConfig(config));
   }
 
   async getDevice(deviceId: string): Promise<DeviceRecord | null> {

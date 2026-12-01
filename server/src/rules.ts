@@ -1,18 +1,11 @@
-export type EventMode = 'BOOTH' | 'FREE_PLAY';
+export type GameStatus = 'OPEN' | 'LOCKED';
 
 export interface EventConfig {
-  mode: EventMode;
-  maxAttempts: number;
+  status: GameStatus;
   prizeMinScore: number;
-  freePlayCode: string;
 }
 
-export interface PublicEventConfig {
-  mode: EventMode;
-  maxAttempts: number;
-  prizeMinScore: number;
-  requiresAccessCode: boolean;
-}
+export type PublicEventConfig = EventConfig;
 
 export interface RunTelemetry {
   floor: number;
@@ -32,16 +25,11 @@ export interface DeviceRecord {
   fpHash: string;
   nickname: string;
   claimCode: string;
-  attemptsUsed: number;
-  bonusAttempts: number;
+  runsPlayed: number;
   bestScore: number;
   bestFloor: number;
   bestAltitudeMeters: number;
   bestLandmarkId: string | null;
-  leaderboardScore?: number;
-  leaderboardFloor?: number;
-  leaderboardAltitudeMeters?: number;
-  leaderboardLandmarkId?: string | null;
   claimed: boolean;
   claimedAt: number | null;
   duplicateFp: boolean;
@@ -74,7 +62,6 @@ export interface RunRecord {
   deviceId: string;
   fpHash: string;
   nickname: string;
-  mode: EventMode;
   startedAt: number;
   finishedAt: number | null;
   telemetry: RunTelemetry | null;
@@ -83,10 +70,8 @@ export interface RunRecord {
 }
 
 export const DEFAULT_EVENT_CONFIG: EventConfig = {
-  mode: 'BOOTH',
-  maxAttempts: 3,
-  prizeMinScore: 0,
-  freePlayCode: '',
+  status: 'OPEN',
+  prizeMinScore: 30,
 };
 
 const LANDMARK_THRESHOLDS: { id: string; floor: number; altitudeMeters: number }[] = [
@@ -124,49 +109,34 @@ export function getBestLandmarkId(floor: number): string | null {
 
 export function toPublicConfig(config: EventConfig): PublicEventConfig {
   return {
-    mode: config.mode,
-    maxAttempts: config.maxAttempts,
-    prizeMinScore: config.prizeMinScore,
-    requiresAccessCode: Boolean(config.freePlayCode.trim()),
+    status: config.status === 'LOCKED' ? 'LOCKED' : 'OPEN',
+    prizeMinScore: Math.max(0, Math.floor(Number(config.prizeMinScore) || 0)),
   };
 }
 
-export function getDeviceRankScore(d: DeviceRecord): number {
-  return Math.max(d.bestScore, d.leaderboardScore ?? 0);
-}
-
-export function getDeviceRankFloor(d: DeviceRecord): number {
-  return (d.leaderboardScore ?? 0) > d.bestScore
-    ? (d.leaderboardFloor ?? d.bestFloor)
-    : Math.max(d.bestFloor, d.leaderboardFloor ?? 0);
-}
-
-export function getDeviceRankAltitude(d: DeviceRecord): number {
-  return (d.leaderboardScore ?? 0) > d.bestScore
-    ? (d.leaderboardAltitudeMeters ?? d.bestAltitudeMeters)
-    : Math.max(d.bestAltitudeMeters, d.leaderboardAltitudeMeters ?? 0);
-}
-
-export function getDeviceRankLandmarkId(d: DeviceRecord): string | null {
-  return (d.leaderboardScore ?? 0) > d.bestScore
-    ? (d.leaderboardLandmarkId ?? d.bestLandmarkId)
-    : d.bestLandmarkId;
+export function isDevicePrizeEligible(
+  device: Pick<DeviceRecord, 'bestScore' | 'flagged'> | null,
+  config: Pick<EventConfig, 'prizeMinScore'>
+): boolean {
+  return Boolean(
+    device && !device.flagged && config.prizeMinScore > 0 && device.bestScore >= config.prizeMinScore
+  );
 }
 
 export function buildLeaderboard(
   devices: DeviceRecord[],
   myDeviceId?: string,
-  limit = 50
+  limit = 10
 ): LeaderboardResponse {
   const ranked = devices
-    .filter((d) => !d.flagged && getDeviceRankScore(d) > 0)
+    .filter((d) => !d.flagged && d.bestScore > 0)
     .map((d) => ({
       deviceId: d.deviceId,
       nickname: d.nickname,
-      score: getDeviceRankScore(d),
-      floor: getDeviceRankFloor(d),
-      altitudeMeters: getDeviceRankAltitude(d),
-      landmarkId: getDeviceRankLandmarkId(d),
+      score: d.bestScore,
+      floor: d.bestFloor,
+      altitudeMeters: d.bestAltitudeMeters,
+      landmarkId: d.bestLandmarkId,
       claimed: d.claimed,
       updatedAt: d.updatedAt,
     }))
