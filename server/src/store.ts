@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { Firestore } from '@google-cloud/firestore';
 import {
   DEFAULT_EVENT_CONFIG,
@@ -22,9 +24,9 @@ export interface BoothStore {
 }
 
 export class MemoryStore implements BoothStore {
-  private config: EventConfig = { ...DEFAULT_EVENT_CONFIG };
-  private devices = new Map<string, DeviceRecord>();
-  private runs = new Map<string, RunRecord>();
+  protected config: EventConfig = { ...DEFAULT_EVENT_CONFIG };
+  protected devices = new Map<string, DeviceRecord>();
+  protected runs = new Map<string, RunRecord>();
 
   async getConfig(): Promise<EventConfig> {
     return { ...this.config };
@@ -75,6 +77,77 @@ export class MemoryStore implements BoothStore {
   async resetAll(): Promise<void> {
     this.devices.clear();
     this.runs.clear();
+  }
+}
+
+interface PersistedDb {
+  config?: Partial<EventConfig>;
+  devices?: Record<string, DeviceRecord>;
+  runs?: Record<string, RunRecord>;
+}
+
+// shortcut: single-instance JSON file store for 1-container Docker deploy; switch to RDS/DynamoDB if scaling to multiple replicas
+export class FileStore extends MemoryStore {
+  private readonly filePath: string;
+
+  constructor(filePath: string) {
+    super();
+    this.filePath = path.resolve(filePath);
+    this.loadFromDisk();
+  }
+
+  private loadFromDisk(): void {
+    if (!fs.existsSync(this.filePath)) return;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as PersistedDb;
+      this.config = toPublicConfig({ ...DEFAULT_EVENT_CONFIG, ...parsed.config });
+      for (const [id, dev] of Object.entries(parsed.devices || {})) {
+        this.devices.set(id, dev);
+      }
+      for (const [id, run] of Object.entries(parsed.runs || {})) {
+        this.runs.set(id, run);
+      }
+    } catch {
+      // ignore corrupted/empty initial file and start fresh
+    }
+  }
+
+  private persist(): void {
+    const dir = path.dirname(this.filePath);
+    fs.mkdirSync(dir, { recursive: true });
+    const payload: PersistedDb = {
+      config: this.config,
+      devices: Object.fromEntries(this.devices.entries()),
+      runs: Object.fromEntries(this.runs.entries()),
+    };
+    const tmpPath = `${this.filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
+    fs.renameSync(tmpPath, this.filePath);
+  }
+
+  override async setConfig(config: EventConfig): Promise<void> {
+    await super.setConfig(config);
+    this.persist();
+  }
+
+  override async saveDevice(device: DeviceRecord): Promise<void> {
+    await super.saveDevice(device);
+    this.persist();
+  }
+
+  override async createRun(run: RunRecord): Promise<void> {
+    await super.createRun(run);
+    this.persist();
+  }
+
+  override async saveRun(run: RunRecord): Promise<void> {
+    await super.saveRun(run);
+    this.persist();
+  }
+
+  override async resetAll(): Promise<void> {
+    await super.resetAll();
+    this.persist();
   }
 }
 

@@ -36,4 +36,4 @@ npm run build
 npm test
 ```
 
-Ở thư mục gốc frontend, đặt `VITE_API_URL=http://localhost:8080` trong `.env.development.local` để kết nối frontend với server local (nếu bỏ trống `VITE_API_URL`, frontend chạy Local Demo mode trên `localStorage` và đọc PIN từ `VITE_LOCAL_ADMIN_PIN` trong `.env.development.local`).
+Ở thư mục gốc, chạy `npm run dev` (Vite proxy tự động chuyển `/api` và `/health` sang `http://localhost:8080`), hoặc xem hướng dẫn deploy Docker trọn gói tại [`../README.md`](../README.md).

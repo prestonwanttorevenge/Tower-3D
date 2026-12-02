@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import type http from 'node:http';
 import { createApp } from './index.js';
-import { MemoryStore } from './store.js';
+import { FileStore, MemoryStore } from './store.js';
 import type { RunTelemetry } from './rules.js';
 
 function makeTelemetry(overrides: Partial<RunTelemetry> = {}): RunTelemetry {
@@ -284,5 +287,80 @@ describe('Tower 3D Booth API', () => {
     assert.equal(claim.status, 200);
     assert.equal(claim.body.claimed, true);
     assert.ok(claim.body.claimedAt);
+  });
+
+  it('persists config, devices, and runs across FileStore reloads', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tower3d-filestore-'));
+    const dbPath = path.join(tmpDir, 'booth-db.json');
+    try {
+      const store1 = new FileStore(dbPath);
+      await store1.setConfig({ status: 'LOCKED', prizeMinScore: 45 });
+      await store1.saveDevice({
+        deviceId: 'fs-dev-1',
+        fpHash: 'fs-fp-1',
+        nickname: 'Tester',
+        claimCode: 'DF-ABCD',
+        runsPlayed: 1,
+        bestScore: 50,
+        bestFloor: 14,
+        bestAltitudeMeters: 9,
+        bestLandmarkId: 'han_bridge',
+        claimed: false,
+        claimedAt: null,
+        duplicateFp: false,
+        flagged: false,
+        flagReason: null,
+        createdAt: 1000,
+        updatedAt: 2000,
+      });
+      await store1.createRun({
+        runId: 'fs-run-1',
+        deviceId: 'fs-dev-1',
+        fpHash: 'fs-fp-1',
+        nickname: 'Tester',
+        startedAt: 1000,
+        finishedAt: 2000,
+        telemetry: makeTelemetry({ floor: 14, score: 50, dropsCount: 14 }),
+        valid: true,
+        flagReason: null,
+      });
+
+      const store2 = new FileStore(dbPath);
+      const cfg = await store2.getConfig();
+      const dev = await store2.getDevice('fs-dev-1');
+      const run = await store2.getRun('fs-run-1');
+      assert.equal(cfg.status, 'LOCKED');
+      assert.equal(cfg.prizeMinScore, 45);
+      assert.equal(dev?.claimCode, 'DF-ABCD');
+      assert.equal(dev?.bestScore, 50);
+      assert.equal(run?.valid, true);
+      assert.equal(await store2.countRuns(), 1);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('serves SPA fallback for /, /admin, /leaderboard while returning 404 JSON for unknown /api/*', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tower3d-static-'));
+    fs.writeFileSync(path.join(tmpDir, 'index.html'), '<!doctype html><title>Tower3D</title>', 'utf8');
+    const spaApp = createApp({ store: new MemoryStore(), adminPin, staticDir: tmpDir });
+    const spaSrv = spaApp.listen(0);
+    await new Promise<void>((resolve) => spaSrv.once('listening', () => resolve()));
+    const spaPort = (spaSrv.address() as AddressInfo).port;
+    try {
+      for (const route of ['/', '/admin', '/leaderboard']) {
+        const res = await fetch(`http://127.0.0.1:${spaPort}${route}`);
+        assert.equal(res.status, 200);
+        const html = await res.text();
+        assert.match(html, /Tower3D/);
+      }
+      const api404 = await fetch(`http://127.0.0.1:${spaPort}/api/does-not-exist`);
+      assert.equal(api404.status, 404);
+      const body = (await api404.json()) as { code?: string };
+      assert.equal(body.code, 'NOT_FOUND');
+    } finally {
+      await new Promise<void>((resolve) => spaSrv.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

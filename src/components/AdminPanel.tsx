@@ -18,7 +18,7 @@ import {
   GameStatus,
   isDevicePrizeEligible,
 } from '../services/boothRules';
-import { BoothApiError, boothApi, isLocalDemoMode } from '../services/boothApi';
+import { BoothApiError, boothApi } from '../services/boothApi';
 import { OrganizerLogos } from './OrganizerLogos';
 
 interface AdminPanelProps {
@@ -368,7 +368,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ onBackToGame }) => {
                   Admin Control · DevFest 2026
                 </h1>
                 <p className="font-mono-tabular text-[10px] text-[#5F6368]">
-                  {isLocalDemoMode ? 'LOCAL DEMO STORAGE' : 'LIVE BACKEND API'}
+                  LIVE BACKEND API
                 </p>
               </div>
             </div>

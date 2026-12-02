@@ -17,7 +17,7 @@ import {
   toPublicConfig,
   validateRunTelemetry,
 } from './rules.js';
-import { BoothStore, FirestoreStore, MemoryStore } from './store.js';
+import { BoothStore, FileStore, FirestoreStore, MemoryStore } from './store.js';
 
 function loadLocalEnvFile(): void {
   const candidates = [
@@ -103,6 +103,7 @@ export interface ServerOptions {
   adminPin?: string;
   adminTokenSecret?: string;
   corsOrigin?: string;
+  staticDir?: string;
 }
 
 export function createApp(options: ServerOptions = {}) {
@@ -113,11 +114,14 @@ export function createApp(options: ServerOptions = {}) {
       ? crypto.createHash('sha256').update(`tower3d-admin-token:${adminPin}`).digest('hex')
       : '');
   const corsOrigin = options.corsOrigin ?? process.env.CORS_ORIGIN ?? '*';
+  const dataFile = (process.env.DATA_FILE ?? '').trim();
   const store: BoothStore =
     options.store ??
     (process.env.USE_FIRESTORE === 'true'
       ? new FirestoreStore(process.env.GCP_PROJECT_ID)
-      : new MemoryStore());
+      : dataFile
+        ? new FileStore(dataFile)
+        : new MemoryStore());
 
   const app = express();
   app.use(cors({ origin: corsOrigin === '*' ? true : corsOrigin.split(',').map((s) => s.trim()) }));
@@ -142,7 +146,9 @@ export function createApp(options: ServerOptions = {}) {
   };
 
   app.get('/health', (_req, res) => {
-    res.json({ ok: true, firestore: process.env.USE_FIRESTORE === 'true' });
+    const storage =
+      store instanceof FirestoreStore ? 'firestore' : store instanceof FileStore ? 'file' : 'memory';
+    res.json({ ok: true, storage });
   });
 
   app.get('/api/session', async (req, res) => {
@@ -412,6 +418,34 @@ export function createApp(options: ServerOptions = {}) {
       res.status(500).json({ error: (err as Error).message, code: 'RESET_ERROR' });
     }
   });
+
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found', code: 'NOT_FOUND' });
+  });
+
+  const staticDirRaw = (options.staticDir ?? process.env.STATIC_DIR ?? '').trim();
+  if (staticDirRaw) {
+    const resolvedStaticDir = path.resolve(staticDirRaw);
+    const indexHtmlPath = path.join(resolvedStaticDir, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(
+        express.static(resolvedStaticDir, {
+          index: false,
+          setHeaders: (res, filePath) => {
+            if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+            } else if (path.basename(filePath) === 'index.html') {
+              res.setHeader('Cache-Control', 'no-cache');
+            }
+          },
+        })
+      );
+      app.get('*', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache');
+        res.sendFile(indexHtmlPath);
+      });
+    }
+  }
 
   return app;
 }

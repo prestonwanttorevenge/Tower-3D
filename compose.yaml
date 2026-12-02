@@ -1,0 +1,26 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      ADMIN_PIN: ${ADMIN_PIN:?Set ADMIN_PIN in .env or environment}
+      ADMIN_TOKEN_SECRET: ${ADMIN_TOKEN_SECRET:-}
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      DATA_FILE: /data/booth-db.json
+      USE_FIRESTORE: "false"
+      STATIC_DIR: /app/public
+    volumes:
+      - tower_data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then((r)=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  tower_data:

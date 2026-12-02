@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Maximize2, Minimize2, RefreshCw, Trophy, WifiOff } from 'lucide-react';
 import { DANANG_LANDMARKS, formatAltitude } from '../data/landmarks';
-import { boothApi, isLocalDemoMode } from '../services/boothApi';
+import { boothApi } from '../services/boothApi';
 import { LeaderboardEntry, LeaderboardResponse } from '../services/boothRules';
 import { OrganizerLogos } from './OrganizerLogos';
 
@@ -157,7 +157,7 @@ export const LeaderboardDisplayPage: React.FC<LeaderboardDisplayPageProps> = ({
               <OrganizerLogos size="md" align="start" />
               <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-[#202124] bg-[#E6F4EA] px-2.5 py-0.5 font-mono-tabular text-[11px] font-bold uppercase tracking-wider text-[#137333]">
                 <span className="h-2 w-2 rounded-full bg-[#34A853] animate-pulse" />
-                {isLocalDemoMode ? 'Local Demo · Live' : 'LIVE · Top 10'}
+                LIVE · Top 10
               </span>
               {syncError && (
                 <span className="inline-flex items-center gap-1 rounded-full border-2 border-[#202124] bg-[#FCE8E6] px-2.5 py-0.5 font-mono-tabular text-[11px] font-bold text-[#C5221F]">
